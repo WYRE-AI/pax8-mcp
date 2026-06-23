@@ -29,7 +29,7 @@
     "@typescript-eslint/eslint-plugin": "^8.62.0",
     "@typescript-eslint/parser": "^8.61.1",
     "typescript": "^6.0.3",
-    "vitest": "^1.2.0"
+    "vitest": "^4.1.9"
   },
   "engines": {
     "node": ">=20.0.0"
