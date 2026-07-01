@@ -13,7 +13,6 @@
  */
 
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -140,118 +139,130 @@ const backTool: Tool = {
 };
 
 /**
- * Create the MCP server
+ * Create a fresh MCP server with all request handlers registered.
+ *
+ * A new Server instance is built for every HTTP request (see startHttpTransport)
+ * so that each client can run `initialize` independently. Reusing a single
+ * shared Server + stateful transport caused every client after the first to
+ * receive "-32600 Server already initialized" and therefore see zero tools.
  */
-const server = new Server(
-  {
-    name: "pax8-mcp",
-    version: "1.0.0",
-  },
-  {
-    capabilities: {
-      tools: {},
+function createFreshServer(): Server {
+  const server = new Server(
+    {
+      name: "pax8-mcp",
+      version: "1.0.0",
     },
-  }
-);
+    {
+      capabilities: {
+        tools: {},
+      },
+    }
+  );
 
-/**
- * Handle ListTools requests - returns tools based on current state
- */
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  const tools: Tool[] = [];
+  /**
+   * Handle ListTools requests - returns tools based on current state
+   */
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const tools: Tool[] = [];
 
-  if (state.currentDomain === null) {
-    // At root - show navigation tool only
-    tools.push(navigateTool);
-  } else {
-    // In a domain - show domain tools plus back navigation
-    tools.push(backTool);
-    tools.push(...getDomainTools(state.currentDomain));
-  }
+    if (state.currentDomain === null) {
+      // At root - show navigation tool only
+      tools.push(navigateTool);
+    } else {
+      // In a domain - show domain tools plus back navigation
+      tools.push(backTool);
+      tools.push(...getDomainTools(state.currentDomain));
+    }
 
-  return { tools };
-});
+    return { tools };
+  });
 
-/**
- * Handle CallTool requests
- */
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
+  /**
+   * Handle CallTool requests
+   */
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args } = request.params;
 
-  try {
-    // Handle navigation
-    if (name === "pax8_navigate") {
-      const { domain } = args as { domain: Domain };
-      state.currentDomain = domain;
+    try {
+      // Handle navigation
+      if (name === "pax8_navigate") {
+        const { domain } = args as { domain: Domain };
+        state.currentDomain = domain;
 
-      const domainTools = getDomainTools(domain);
-      const toolNames = domainTools.map((t) => t.name).join(", ");
+        const domainTools = getDomainTools(domain);
+        const toolNames = domainTools.map((t) => t.name).join(", ");
 
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Navigated to ${domain} domain. Available tools: ${toolNames}`,
+            },
+          ],
+        };
+      }
+
+      // Handle back navigation
+      if (name === "pax8_back") {
+        state.currentDomain = null;
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Returned to domain selection. Use pax8_navigate to select a domain: companies, products, subscriptions, orders, invoices",
+            },
+          ],
+        };
+      }
+
+      // Route to appropriate domain handler
+      const toolArgs = (args ?? {}) as Record<string, unknown>;
+
+      if (name.startsWith("pax8_companies_")) {
+        return await handleCompanyTool(name, toolArgs);
+      }
+      if (name.startsWith("pax8_products_")) {
+        return await handleProductTool(name, toolArgs);
+      }
+      if (name.startsWith("pax8_subscriptions_")) {
+        return await handleSubscriptionTool(name, toolArgs);
+      }
+      if (name.startsWith("pax8_orders_")) {
+        return await handleOrderTool(name, toolArgs);
+      }
+      if (name.startsWith("pax8_invoices_")) {
+        return await handleInvoiceTool(name, toolArgs);
+      }
+
+      // Unknown tool
       return {
         content: [
           {
             type: "text",
-            text: `Navigated to ${domain} domain. Available tools: ${toolNames}`,
+            text: `Unknown tool: ${name}. Use pax8_navigate to select a domain first.`,
           },
         ],
+        isError: true,
       };
-    }
-
-    // Handle back navigation
-    if (name === "pax8_back") {
-      state.currentDomain = null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       return {
-        content: [
-          {
-            type: "text",
-            text: "Returned to domain selection. Use pax8_navigate to select a domain: companies, products, subscriptions, orders, invoices",
-          },
-        ],
+        content: [{ type: "text", text: `Error: ${message}` }],
+        isError: true,
       };
     }
+  });
 
-    // Route to appropriate domain handler
-    const toolArgs = (args ?? {}) as Record<string, unknown>;
-
-    if (name.startsWith("pax8_companies_")) {
-      return await handleCompanyTool(name, toolArgs);
-    }
-    if (name.startsWith("pax8_products_")) {
-      return await handleProductTool(name, toolArgs);
-    }
-    if (name.startsWith("pax8_subscriptions_")) {
-      return await handleSubscriptionTool(name, toolArgs);
-    }
-    if (name.startsWith("pax8_orders_")) {
-      return await handleOrderTool(name, toolArgs);
-    }
-    if (name.startsWith("pax8_invoices_")) {
-      return await handleInvoiceTool(name, toolArgs);
-    }
-
-    // Unknown tool
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Unknown tool: ${name}. Use pax8_navigate to select a domain first.`,
-        },
-      ],
-      isError: true,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      content: [{ type: "text", text: `Error: ${message}` }],
-      isError: true,
-    };
-  }
-});
+  return server;
+}
 
 /**
  * Start the server with stdio transport (default)
+ *
+ * stdio is inherently single-client, so a single shared Server is fine here.
  */
 async function startStdioTransport(): Promise<void> {
+  const server = createFreshServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error("Pax8 MCP server running on stdio");
@@ -259,18 +270,20 @@ async function startStdioTransport(): Promise<void> {
 
 /**
  * Start the server with HTTP Streamable transport
- * In gateway mode, credentials are extracted from request headers on each request
+ *
+ * A fresh Server + StreamableHTTPServerTransport is created for every request.
+ * The transport is stateless (no sessionIdGenerator), which lets multiple
+ * clients each run `initialize` when the server sits behind the multi-user
+ * gateway. A single shared stateful transport only allowed one initialize and
+ * returned "-32600 Server already initialized" (and zero tools) to everyone else.
+ *
+ * In gateway mode, credentials are extracted from request headers on each request.
  */
 async function startHttpTransport(): Promise<void> {
   const port = parseInt(process.env.MCP_HTTP_PORT || "8080", 10);
   const host = process.env.MCP_HTTP_HOST || "0.0.0.0";
   const authMode = (process.env.AUTH_MODE as AuthMode) || "env";
   const isGatewayMode = authMode === "gateway";
-
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: () => randomUUID(),
-    enableJsonResponse: true,
-  });
 
   const httpServer = createServer(
     (req: IncomingMessage, res: ServerResponse) => {
@@ -295,6 +308,19 @@ async function startHttpTransport(): Promise<void> {
 
       // MCP endpoint
       if (url.pathname === "/mcp") {
+        // Stateless transport only supports POST (no GET SSE streams)
+        if (req.method !== "POST") {
+          res.writeHead(405, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              error: { code: -32000, message: "Method not allowed" },
+              id: null,
+            })
+          );
+          return;
+        }
+
         // In gateway mode, extract credentials from headers
         if (isGatewayMode) {
           const clientId = req.headers["x-pax8-client-id"] as
@@ -326,7 +352,41 @@ async function startHttpTransport(): Promise<void> {
           process.env.PAX8_CLIENT_SECRET = clientSecret;
         }
 
-        transport.handleRequest(req, res);
+        // Build a fresh Server + Transport per request so each client's
+        // initialize is independent. No sessionIdGenerator = stateless mode.
+        const requestServer = createFreshServer();
+        const requestTransport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true,
+        });
+
+        // Dispose both once the response is done.
+        res.on("close", () => {
+          void requestTransport.close();
+          void requestServer.close();
+        });
+
+        // Guard the entire per-request lifecycle: on any failure respond 500
+        // and never rethrow, so a single bad request cannot crash the container
+        // via the unhandledRejection handler below.
+        void (async () => {
+          try {
+            await requestServer.connect(requestTransport);
+            await requestTransport.handleRequest(req, res);
+          } catch (error) {
+            console.error("Error handling MCP request:", error);
+            if (!res.headersSent) {
+              res.writeHead(500, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  error: { code: -32603, message: "Internal error" },
+                  id: null,
+                })
+              );
+            }
+          }
+        })();
         return;
       }
 
@@ -340,8 +400,6 @@ async function startHttpTransport(): Promise<void> {
       );
     }
   );
-
-  await server.connect(transport);
 
   await new Promise<void>((resolve) => {
     httpServer.listen(port, host, () => {
@@ -364,7 +422,6 @@ async function startHttpTransport(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       httpServer.close((err) => (err ? reject(err) : resolve()));
     });
-    await server.close();
     process.exit(0);
   };
 
