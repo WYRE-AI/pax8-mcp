@@ -21,6 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Release workflow crashed in the `success` step, skipping the Docker build.**
+  The first Release run cut the `v1.0.0` tag and GitHub Release, then threw
+  `AggregateError: Resource not accessible by integration` (GraphQL `FORBIDDEN`)
+  when `@semantic-release/github`'s `success` step ran its
+  `associatedPullRequests` read to comment on the merged PRs swept into the
+  release. The reusable release workflow runs `semantic-release` with a
+  `GITHUB_TOKEN` scoped to `contents:write` + `issues:write` only (no
+  `pull-requests`), so that read is forbidden. The non-zero exit skipped the
+  `docker` job, leaving no image in GHCR. Disabled the PR/issue commenting that
+  triggers the read by setting `successComment: false` and `failComment: false`
+  on `@semantic-release/github` in `.releaserc.json`; the GitHub Release itself
+  is still published. Release now exits 0 and proceeds to Docker build + push.
+
 - **Toolchain alignment with the fleet standard.** Dependabot dev-tooling bumps
   (`@types/node@26`, `typescript@6`, `eslint@10`) had left `main` red: `build`
   and `typecheck` failed with ~35 `TS2304` "Cannot find name" errors, and `lint`
