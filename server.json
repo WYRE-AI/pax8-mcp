@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.wyre-technology/pax8-mcp",
   "title": "Pax8",
-  "description": "MCP server for the Pax8 Cloud Marketplace — companies, products, subscriptions, orders, and invoices.",
+  "description": "Pax8 Cloud Marketplace MCP server: companies, products, subscriptions, orders, and invoices.",
   "repository": {
     "url": "https://github.com/wyre-technology/pax8-mcp",
     "source": "github"
