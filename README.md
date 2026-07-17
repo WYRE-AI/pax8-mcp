@@ -61,6 +61,16 @@ When `AUTH_MODE=gateway`, credentials are passed per-request via HTTP headers in
 
 This allows a gateway/proxy to manage multi-tenant credentials.
 
+## Interactive Subscription Card (MCP Apps)
+
+- `pax8_subscriptions_get` renders as an interactive, read-only card in MCP
+  Apps hosts (Claude Desktop/web) with the product and company resolved to
+  display names; plain-JSON behavior is unchanged in other hosts. The card is
+  neutral by default and brandable via `window.__BRAND__` injection or
+  `MCP_BRAND_*` env vars (`MCP_BRAND_NAME`, `MCP_BRAND_LOGO_URL`,
+  `MCP_BRAND_PRIMARY_COLOR`, `MCP_BRAND_ACCENT_COLOR`, `MCP_BRAND_BG`,
+  `MCP_BRAND_TEXT`) — no rebuild needed.
+
 ## Available Tools
 
 Tools are organized into domains. Use `pax8_navigate` to select a domain, then use the domain-specific tools.

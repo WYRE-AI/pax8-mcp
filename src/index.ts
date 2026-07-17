@@ -31,6 +31,7 @@ import {
 } from "./domains/subscriptions.js";
 import { orderTools, handleOrderTool } from "./domains/orders.js";
 import { invoiceTools, handleInvoiceTool } from "./domains/invoices.js";
+import { registerResourceHandlers } from "./resources.js";
 import { resetClient } from "./utils/client.js";
 
 /**
@@ -155,9 +156,13 @@ function createFreshServer(): Server {
     {
       capabilities: {
         tools: {},
+        resources: {},
       },
     }
   );
+
+  // MCP Apps (SEP-1865): serve the ui:// subscription-card resource.
+  registerResourceHandlers(server);
 
   /**
    * Handle ListTools requests - returns tools based on current state
