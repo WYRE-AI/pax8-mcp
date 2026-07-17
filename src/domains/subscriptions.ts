@@ -3,6 +3,7 @@
  */
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { buildSubscriptionCard, SUBSCRIPTION_CARD_META } from "../card.builder.js";
 import { getClient } from "../utils/client.js";
 
 /**
@@ -49,6 +50,7 @@ export const subscriptionTools: Tool[] = [
     name: "pax8_subscriptions_get",
     description:
       "Get detailed information about a specific subscription by its ID. Returns full subscription details including product, company, quantity, billing term, and pricing.",
+    _meta: SUBSCRIPTION_CARD_META,
     inputSchema: {
       type: "object",
       properties: {
@@ -145,9 +147,27 @@ export async function handleSubscriptionTool(
       const subscription = await client.get(
         `subscriptions/${subscriptionId}`
       );
+
+      // MCP Apps: attach the normalized card payload the ui:// subscription
+      // card renders from. Best-effort — any failure just means no UI
+      // surface; the model-visible JSON is otherwise unchanged.
+      let payload: unknown = subscription;
+      if (subscription && typeof subscription === "object") {
+        try {
+          const withCard = { ...(subscription as Record<string, unknown>) };
+          const card = await buildSubscriptionCard(withCard, client);
+          if (card) {
+            withCard._card = card;
+            payload = withCard;
+          }
+        } catch {
+          // Card building never fails the tool result.
+        }
+      }
+
       return {
         content: [
-          { type: "text", text: JSON.stringify(subscription, null, 2) },
+          { type: "text", text: JSON.stringify(payload, null, 2) },
         ],
       };
     }
