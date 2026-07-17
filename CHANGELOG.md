@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **MCP Registry publish rejected the server description** (422: `expected length <= 100`). Shortened the `server.json` description from 104 bytes to 92 so the `Publish to MCP Registry` release job passes validation. Same wording, no functional change.
+
 ### Added
 
 - **Interactive subscription card via MCP Apps (SEP-1865).** `pax8_subscriptions_get`
