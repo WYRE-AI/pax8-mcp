@@ -8,6 +8,8 @@
  * Token URL: https://login.pax8.com/oauth/token
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 const PAX8_API_BASE = "https://api.pax8.com/v1";
 const PAX8_TOKEN_URL = "https://login.pax8.com/oauth/token";
 const PAX8_AUDIENCE = "api://p8p.client";
@@ -37,7 +39,7 @@ interface Pax8PaginatedResponse<T = unknown> {
 /**
  * Pax8 REST client with OAuth2 token management
  */
-class Pax8Client {
+export class Pax8Client {
   private config: Pax8ClientConfig;
   private accessToken: string | null = null;
   private tokenExpiry: number = 0;
@@ -195,38 +197,47 @@ class Pax8Client {
 }
 
 /**
- * Singleton client instance (lazy-loaded)
+ * Request-scoped credential store. Gateway mode runs each HTTP request's
+ * handler inside `runWithCredentials`, so concurrent requests for different
+ * tenants each see only their own credentials — no shared mutable state to
+ * race on (the prior implementation mutated `process.env` + a module-level
+ * client singleton per request, which let one tenant's in-flight request
+ * observe another tenant's credentials under concurrent load).
  */
-let _client: Pax8Client | null = null;
+const credStore = new AsyncLocalStorage<Pax8ClientConfig>();
 
-/**
- * Get or create the Pax8 client instance.
- * Uses lazy loading to defer instantiation until first use.
- *
- * @throws Error if PAX8_CLIENT_ID or PAX8_CLIENT_SECRET environment variables are not set
- * @returns The Pax8Client instance
- */
-export function getClient(): Pax8Client {
-  if (!_client) {
-    const clientId = process.env.PAX8_CLIENT_ID;
-    const clientSecret = process.env.PAX8_CLIENT_SECRET;
+export function runWithCredentials<T>(
+  creds: Pax8ClientConfig,
+  fn: () => T
+): T {
+  return credStore.run(creds, fn);
+}
 
-    if (!clientId || !clientSecret) {
-      throw new Error(
-        "PAX8_CLIENT_ID and PAX8_CLIENT_SECRET environment variables are required. " +
-          "Generate API credentials from the Pax8 partner portal."
-      );
-    }
+export function getCredentials(): Pax8ClientConfig | null {
+  const scoped = credStore.getStore();
+  if (scoped?.clientId && scoped?.clientSecret) return scoped;
 
-    _client = new Pax8Client({ clientId, clientSecret });
-  }
-  return _client;
+  const clientId = process.env.PAX8_CLIENT_ID;
+  const clientSecret = process.env.PAX8_CLIENT_SECRET;
+  if (!clientId || !clientSecret) return null;
+  return { clientId, clientSecret };
 }
 
 /**
- * Reset the client instance.
- * Used in gateway mode to pick up new credentials from headers.
+ * Build a fresh Pax8 client from the current request's scoped credentials
+ * (or `process.env` outside gateway mode, e.g. stdio). No client instance
+ * is cached or shared across calls.
+ *
+ * @throws Error if PAX8_CLIENT_ID or PAX8_CLIENT_SECRET environment variables are not set
+ * @returns A new Pax8Client instance
  */
-export function resetClient(): void {
-  _client = null;
+export function getClient(): Pax8Client {
+  const creds = getCredentials();
+  if (!creds) {
+    throw new Error(
+      "PAX8_CLIENT_ID and PAX8_CLIENT_SECRET environment variables are required. " +
+        "Generate API credentials from the Pax8 partner portal."
+    );
+  }
+  return new Pax8Client(creds);
 }

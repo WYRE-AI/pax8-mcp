@@ -32,7 +32,7 @@ import {
 import { orderTools, handleOrderTool } from "./domains/orders.js";
 import { invoiceTools, handleInvoiceTool } from "./domains/invoices.js";
 import { registerResourceHandlers } from "./resources.js";
-import { resetClient } from "./utils/client.js";
+import { runWithCredentials } from "./utils/client.js";
 
 /**
  * Transport and auth configuration types
@@ -327,11 +327,11 @@ async function startHttpTransport(): Promise<void> {
         }
 
         // In gateway mode, extract credentials from headers
+        let clientId: string | undefined;
+        let clientSecret: string | undefined;
         if (isGatewayMode) {
-          const clientId = req.headers["x-pax8-client-id"] as
-            | string
-            | undefined;
-          const clientSecret = req.headers["x-pax8-client-secret"] as
+          clientId = req.headers["x-pax8-client-id"] as string | undefined;
+          clientSecret = req.headers["x-pax8-client-secret"] as
             | string
             | undefined;
 
@@ -350,11 +350,6 @@ async function startHttpTransport(): Promise<void> {
             );
             return;
           }
-
-          // Reset client so next getClient() picks up the new credentials
-          resetClient();
-          process.env.PAX8_CLIENT_ID = clientId;
-          process.env.PAX8_CLIENT_SECRET = clientSecret;
         }
 
         // Build a fresh Server + Transport per request so each client's
@@ -374,7 +369,7 @@ async function startHttpTransport(): Promise<void> {
         // Guard the entire per-request lifecycle: on any failure respond 500
         // and never rethrow, so a single bad request cannot crash the container
         // via the unhandledRejection handler below.
-        void (async () => {
+        const handle = async () => {
           try {
             await requestServer.connect(requestTransport);
             await requestTransport.handleRequest(req, res);
@@ -391,7 +386,22 @@ async function startHttpTransport(): Promise<void> {
               );
             }
           }
-        })();
+        };
+
+        // Scope credentials to this request only (AsyncLocalStorage) so
+        // concurrent gateway requests for different tenants never share
+        // mutable credential state — the prior implementation mutated
+        // process.env + a module-level client singleton per request, which
+        // let one tenant's in-flight request observe another tenant's
+        // credentials under concurrent load.
+        if (isGatewayMode) {
+          void runWithCredentials(
+            { clientId: clientId!, clientSecret: clientSecret! },
+            handle
+          );
+        } else {
+          void handle();
+        }
         return;
       }
 
