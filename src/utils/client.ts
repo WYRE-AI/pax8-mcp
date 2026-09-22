@@ -1,19 +1,26 @@
 /**
  * Pax8 REST Client
  *
- * Lightweight HTTP client for the Pax8 API with OAuth2 client credentials
- * flow and automatic token management.
+ * Lightweight HTTP client for the Pax8 Partner API with OAuth2 client
+ * credentials and automatic token management.
  *
- * Base URL: https://api.pax8.com/v1/
- * Token URL: https://login.pax8.com/oauth/token
+ * API:   https://api.pax8.com/v1  (quotes live under /v2)
+ * Token: https://api.pax8.com/v1/token
+ *        audience https://api.pax8.com  (partner endpoints)
+ *
+ * Override with PAX8_TOKEN_URL and PAX8_AUDIENCE when a tenant still uses
+ * the legacy login host or the api://p8p.client audience.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { Pax8ApiError, codeFromStatus, redactSecrets } from "./errors.js";
 
-const PAX8_API_BASE = "https://api.pax8.com/v1";
-const PAX8_TOKEN_URL = "https://login.pax8.com/oauth/token";
-const PAX8_AUDIENCE = "api://p8p.client";
-const MAX_PAGE_SIZE = 200;
+const PAX8_API_ORIGIN = "https://api.pax8.com";
+const PAX8_API_BASE = `${PAX8_API_ORIGIN}/v1`;
+const DEFAULT_TOKEN_URL = `${PAX8_API_BASE}/token`;
+const DEFAULT_AUDIENCE = "https://api.pax8.com";
+
+export type Pax8ApiVersion = "v1" | "v2";
 
 /**
  * Configuration for the Pax8 client
@@ -24,20 +31,8 @@ interface Pax8ClientConfig {
 }
 
 /**
- * Pax8 paginated response envelope
- */
-interface Pax8PaginatedResponse<T = unknown> {
-  content: T[];
-  page: {
-    size: number;
-    totalElements: number;
-    totalPages: number;
-    number: number;
-  };
-}
-
-/**
- * Pax8 REST client with OAuth2 token management
+ * Pax8 REST client with OAuth2 token management.
+ * One instance per call — tokens are not shared across tenants.
  */
 export class Pax8Client {
   private config: Pax8ClientConfig;
@@ -48,38 +43,60 @@ export class Pax8Client {
     this.config = config;
   }
 
+  private tokenUrl(): string {
+    return process.env.PAX8_TOKEN_URL || DEFAULT_TOKEN_URL;
+  }
+
+  private audience(): string {
+    return process.env.PAX8_AUDIENCE || DEFAULT_AUDIENCE;
+  }
+
   /**
-   * Authenticate with Pax8 OAuth2 endpoint.
-   * Caches the token until expiry.
+   * Authenticate with the Pax8 token endpoint.
+   * Caches the token until expiry. The access token is never logged.
    */
   async authenticate(): Promise<void> {
-    const response = await fetch(PAX8_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_id: this.config.clientId,
-        client_secret: this.config.clientSecret,
-        audience: PAX8_AUDIENCE,
-        grant_type: "client_credentials",
-      }),
-    });
+    let response: Response;
+    try {
+      response = await fetch(this.tokenUrl(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          client_id: this.config.clientId,
+          client_secret: this.config.clientSecret,
+          audience: this.audience(),
+          grant_type: "client_credentials",
+        }),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "token request failed";
+      throw new Pax8ApiError("network", `Pax8 authentication failed: ${message}`);
+    }
 
     if (!response.ok) {
       const body = await response.text();
-      throw new Error(
-        `Pax8 authentication failed (${response.status}): ${body}`
+      throw new Pax8ApiError(
+        "auth",
+        `Pax8 authentication failed (${response.status}): ${redactSecrets(body)}`,
+        { status: response.status }
       );
     }
 
     const data = (await response.json()) as {
-      access_token: string;
-      expires_in: number;
-      token_type: string;
+      access_token?: string;
+      expires_in?: number;
     };
 
+    if (!data.access_token) {
+      throw new Pax8ApiError("auth", "Pax8 authentication returned no access token", {
+        status: response.status,
+      });
+    }
+
     this.accessToken = data.access_token;
+    const ttl = typeof data.expires_in === "number" ? data.expires_in : 3600;
     // Expire 60 seconds early to avoid edge cases
-    this.tokenExpiry = Date.now() + (data.expires_in - 60) * 1000;
+    this.tokenExpiry = Date.now() + Math.max(0, ttl - 60) * 1000;
   }
 
   /**
@@ -92,18 +109,26 @@ export class Pax8Client {
     return this.accessToken!;
   }
 
+  private endpoint(path: string, apiVersion: Pax8ApiVersion): string {
+    const base = apiVersion === "v2" ? `${PAX8_API_ORIGIN}/v2` : PAX8_API_BASE;
+    return `${base}/${path.replace(/^\//, "")}`;
+  }
+
   /**
-   * Make an authenticated request to the Pax8 API
+   * Make an authenticated request to the Pax8 API.
+   * Query values are strings. Upstream bodies are redacted before they
+   * become error messages.
    */
-  private async request(
+  async request(
     method: string,
     path: string,
     params?: Record<string, string>,
-    body?: unknown
+    body?: unknown,
+    apiVersion: Pax8ApiVersion = "v1"
   ): Promise<unknown> {
     const token = await this.ensureAuth();
 
-    let url = `${PAX8_API_BASE}/${path}`;
+    let url = this.endpoint(path, apiVersion);
     if (params && Object.keys(params).length > 0) {
       const searchParams = new URLSearchParams(params);
       url += `?${searchParams.toString()}`;
@@ -111,6 +136,7 @@ export class Pax8Client {
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
+      Accept: "application/json",
       "Content-Type": "application/json",
     };
 
@@ -119,80 +145,71 @@ export class Pax8Client {
       options.body = JSON.stringify(body);
     }
 
-    const response = await fetch(url, options);
-
-    if (!response.ok) {
-      const responseBody = await response.text();
-      throw new Error(
-        `Pax8 API error ${method} /${path} (${response.status}): ${responseBody}`
+    let response: Response;
+    try {
+      response = await fetch(url, options);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "request failed";
+      throw new Pax8ApiError(
+        "network",
+        `Pax8 API network error ${method} /${path}: ${message}`
       );
     }
 
-    // Handle 204 No Content
+    if (!response.ok) {
+      const responseBody = await response.text();
+      const retryAfter = response.headers.get("retry-after") ?? undefined;
+      throw new Pax8ApiError(
+        codeFromStatus(response.status),
+        `Pax8 API error ${method} /${path} (${response.status}): ${redactSecrets(responseBody)}`,
+        { status: response.status, retryAfter }
+      );
+    }
+
     if (response.status === 204) {
       return null;
     }
 
-    return response.json();
+    const text = await response.text();
+    if (!text) return null;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return text;
+    }
   }
 
-  /**
-   * GET request
-   */
-  async get(path: string, params?: Record<string, string>): Promise<unknown> {
-    return this.request("GET", path, params);
+  async get(
+    path: string,
+    params?: Record<string, string>,
+    apiVersion: Pax8ApiVersion = "v1"
+  ): Promise<unknown> {
+    return this.request("GET", path, params, undefined, apiVersion);
   }
 
-  /**
-   * POST request
-   */
-  async post(path: string, body: unknown): Promise<unknown> {
-    return this.request("POST", path, undefined, body);
+  async post(
+    path: string,
+    body: unknown,
+    params?: Record<string, string>,
+    apiVersion: Pax8ApiVersion = "v1"
+  ): Promise<unknown> {
+    return this.request("POST", path, params, body, apiVersion);
   }
 
-  /**
-   * PUT request
-   */
-  async put(path: string, body: unknown): Promise<unknown> {
-    return this.request("PUT", path, undefined, body);
+  async put(
+    path: string,
+    body: unknown,
+    apiVersion: Pax8ApiVersion = "v1"
+  ): Promise<unknown> {
+    return this.request("PUT", path, undefined, body, apiVersion);
   }
 
-  /**
-   * DELETE request
-   */
+  async patch(path: string, body: unknown): Promise<unknown> {
+    return this.request("PATCH", path, undefined, body, "v1");
+  }
+
   async delete(path: string): Promise<unknown> {
     return this.request("DELETE", path);
-  }
-
-  /**
-   * Fetch all pages of a paginated endpoint.
-   * Returns the combined content array from all pages.
-   */
-  async getPaginated(
-    path: string,
-    params?: Record<string, string>
-  ): Promise<unknown[]> {
-    const allItems: unknown[] = [];
-    let page = 0;
-    let totalPages = 1;
-
-    const baseParams = { ...params, size: String(MAX_PAGE_SIZE) };
-
-    do {
-      const response = (await this.get(path, {
-        ...baseParams,
-        page: String(page),
-      })) as Pax8PaginatedResponse;
-
-      if (response.content) {
-        allItems.push(...response.content);
-      }
-
-      totalPages = response.page?.totalPages ?? 1;
-      page++;
-    } while (page < totalPages);
-
-    return allItems;
   }
 }
 
@@ -228,16 +245,21 @@ export function getCredentials(): Pax8ClientConfig | null {
  * (or `process.env` outside gateway mode, e.g. stdio). No client instance
  * is cached or shared across calls.
  *
- * @throws Error if PAX8_CLIENT_ID or PAX8_CLIENT_SECRET environment variables are not set
- * @returns A new Pax8Client instance
+ * @throws Pax8ApiError if credentials are not set
  */
 export function getClient(): Pax8Client {
   const creds = getCredentials();
   if (!creds) {
-    throw new Error(
+    throw new Pax8ApiError(
+      "config",
       "PAX8_CLIENT_ID and PAX8_CLIENT_SECRET environment variables are required. " +
-        "Generate API credentials from the Pax8 partner portal."
+        "Generate API credentials from the Pax8 partner portal (Integrations Hub). " +
+        "In Conduit gateway mode, send X-Pax8-Client-ID and X-Pax8-Client-Secret."
     );
   }
   return new Pax8Client(creds);
 }
+
+/** Exported for tests that lock the documented token defaults. */
+export const PAX8_DEFAULT_TOKEN_URL = DEFAULT_TOKEN_URL;
+export const PAX8_DEFAULT_AUDIENCE = DEFAULT_AUDIENCE;

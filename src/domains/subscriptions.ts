@@ -5,6 +5,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { buildSubscriptionCard, SUBSCRIPTION_CARD_META } from "../card.builder.js";
 import { getClient } from "../utils/client.js";
+import { assignParam, pageParams } from "../utils/paging.js";
 
 /**
  * Subscription domain tool definitions
@@ -35,8 +36,25 @@ export const subscriptionTools: Tool[] = [
         },
         status: {
           type: "string",
-          enum: ["Active", "Cancelled", "PendingManual", "PendingAutomatic", "PendingCancel", "WaitingForDetails", "Trial", "Converted", "PendingActivation"],
-          description: "Filter by subscription status",
+          enum: [
+            "Active",
+            "Cancelled",
+            "PendingManual",
+            "PendingAutomated",
+            "PendingCancel",
+            "WaitingForDetails",
+            "Trial",
+            "Converted",
+            "PendingActivation",
+            "Activated",
+          ],
+          description:
+            "Filter by subscription status. PendingAutomatic is accepted and sent as PendingAutomated.",
+        },
+        billingTerm: {
+          type: "string",
+          enum: ["Monthly", "Annual", "2-Year", "3-Year", "One-Time", "Trial", "Activation"],
+          description: "Filter by billing term",
         },
         sort: {
           type: "string",
@@ -65,7 +83,7 @@ export const subscriptionTools: Tool[] = [
   {
     name: "pax8_subscriptions_update",
     description:
-      "Update an existing subscription. Use this to change quantity or billing term. Only specify the fields you want to change.",
+      "Update a subscription (quantity, billing term, price, or start date). At least one of those fields is required by Pax8. Future-dated subscriptions are not supported.",
     inputSchema: {
       type: "object",
       properties: {
@@ -87,6 +105,10 @@ export const subscriptionTools: Tool[] = [
           description:
             "New start date for the subscription change (ISO 8601 format)",
         },
+        price: {
+          type: "number",
+          description: "New unit price",
+        },
       },
       required: ["subscriptionId"],
     },
@@ -103,8 +125,57 @@ export const subscriptionTools: Tool[] = [
           description:
             "The subscription ID to get usage for (required)",
         },
+        page: { type: "number", description: "Page number (0-indexed)" },
+        size: { type: "number", description: "Page size (default 50, max 200)" },
       },
       required: ["subscriptionId"],
+    },
+  },
+  {
+    name: "pax8_subscriptions_history",
+    description:
+      "List every record in a subscription lineage, newest first (GET /subscriptions/{id}/history). Pass the original subscription id returned by list or get. Use this when quantity, price, or term changed and the current record is not enough.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        subscriptionId: {
+          type: "string",
+          description: "Original subscription id for the lineage",
+        },
+      },
+      required: ["subscriptionId"],
+    },
+  },
+  {
+    name: "pax8_subscriptions_cancel",
+    description:
+      "Cancel a subscription (DELETE /subscriptions/{id}). Requires confirm=true. This stops billing for that subscription at Pax8; it does not remove the customer from the vendor portal by itself.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        subscriptionId: { type: "string" },
+        confirm: {
+          type: "boolean",
+          description: "Must be true. Refuses to cancel otherwise.",
+        },
+      },
+      required: ["subscriptionId", "confirm"],
+    },
+  },
+  {
+    name: "pax8_subscriptions_usage_lines",
+    description:
+      "List usage lines for one usage summary on one calendar day (GET /usage-summaries/{id}/usage-lines). usageDate is a single day, not a range. Includes quantity, currentCharges, partnerTotal, and currentProfit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        usageSummaryId: { type: "string" },
+        usageDate: { type: "string", description: "yyyy-MM-dd" },
+        productId: { type: "string" },
+        page: { type: "number" },
+        size: { type: "number" },
+      },
+      required: ["usageSummaryId", "usageDate"],
     },
   },
 ];
@@ -120,21 +191,26 @@ export async function handleSubscriptionTool(
 
   switch (name) {
     case "pax8_subscriptions_list": {
-      const params: Record<string, string> = {};
-      const { page, size, companyId, productId, status, sort } = args as {
-        page?: number;
-        size?: number;
+      const params = pageParams(
+        (args as { page?: number }).page,
+        (args as { size?: number }).size
+      );
+      const { companyId, productId, status, billingTerm, sort } = args as {
         companyId?: string;
         productId?: string;
         status?: string;
+        billingTerm?: string;
         sort?: string;
       };
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-      if (companyId) params.companyId = companyId;
-      if (productId) params.productId = productId;
-      if (status) params.status = status;
-      if (sort) params.sort = sort;
+      assignParam(params, "companyId", companyId);
+      assignParam(params, "productId", productId);
+      assignParam(
+        params,
+        "status",
+        status === "PendingAutomatic" ? "PendingAutomated" : status
+      );
+      assignParam(params, "billingTerm", billingTerm);
+      assignParam(params, "sort", sort);
 
       const response = await client.get("subscriptions", params);
       return {
@@ -178,12 +254,14 @@ export async function handleSubscriptionTool(
         quantity?: number;
         billingTerm?: string;
         startDate?: string;
+        price?: number;
       };
 
       const body: Record<string, unknown> = {};
       if (updateData.quantity !== undefined) body.quantity = updateData.quantity;
       if (updateData.billingTerm) body.billingTerm = updateData.billingTerm;
       if (updateData.startDate) body.startDate = updateData.startDate;
+      if (updateData.price !== undefined) body.price = updateData.price;
 
       const subscription = await client.put(
         `subscriptions/${subscriptionId}`,
@@ -197,12 +275,97 @@ export async function handleSubscriptionTool(
     }
 
     case "pax8_subscriptions_usage": {
-      const { subscriptionId } = args as { subscriptionId: string };
+      const { subscriptionId, page, size } = args as {
+        subscriptionId: string;
+        page?: number;
+        size?: number;
+      };
       const usage = await client.get(
-        `subscriptions/${subscriptionId}/usage-summaries`
+        `subscriptions/${subscriptionId}/usage-summaries`,
+        pageParams(page, size)
       );
       return {
         content: [{ type: "text", text: JSON.stringify(usage, null, 2) }],
+      };
+    }
+
+    case "pax8_subscriptions_history": {
+      const { subscriptionId } = args as { subscriptionId: string };
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              await client.get(`subscriptions/${subscriptionId}/history`),
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+
+    case "pax8_subscriptions_cancel": {
+      const { subscriptionId, confirm } = args as {
+        subscriptionId: string;
+        confirm?: boolean;
+      };
+      if (confirm !== true) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                error: {
+                  code: "validation",
+                  message:
+                    "Refusing to cancel. Pass confirm=true after the user explicitly asked to cancel this subscription.",
+                },
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              await client.delete(`subscriptions/${subscriptionId}`),
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+
+    case "pax8_subscriptions_usage_lines": {
+      const { usageSummaryId, usageDate, productId, page, size } = args as {
+        usageSummaryId: string;
+        usageDate: string;
+        productId?: string;
+        page?: number;
+        size?: number;
+      };
+      const params = pageParams(page, size);
+      assignParam(params, "usageDate", usageDate);
+      assignParam(params, "productId", productId);
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              await client.get(
+                `usage-summaries/${usageSummaryId}/usage-lines`,
+                params
+              ),
+              null,
+              2
+            ),
+          },
+        ],
       };
     }
 

@@ -4,6 +4,7 @@
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { getClient } from "../utils/client.js";
+import { assignParam, pageParams } from "../utils/paging.js";
 
 /**
  * Order domain tool definitions
@@ -12,7 +13,7 @@ export const orderTools: Tool[] = [
   {
     name: "pax8_orders_list",
     description:
-      "List orders in Pax8 with pagination. Optionally filter by company. Returns order details including status, line items, and totals.",
+      "List orders for a company or the whole partner (GET /orders). Scheduled future-dated orders are not returned by this Pax8 endpoint.",
     inputSchema: {
       type: "object",
       properties: {
@@ -27,11 +28,6 @@ export const orderTools: Tool[] = [
         companyId: {
           type: "string",
           description: "Filter by company ID (UUID)",
-        },
-        sort: {
-          type: "string",
-          description:
-            "Sort field and direction (e.g., 'createdDate,desc')",
         },
       },
     },
@@ -54,7 +50,7 @@ export const orderTools: Tool[] = [
   {
     name: "pax8_orders_create",
     description:
-      "Create a new order in Pax8. Requires a company ID and at least one line item. Each line item needs a product ID, quantity, and billing term.",
+      "Create an order. Set isMock=true to run Pax8 validation without writing the order. Each line item needs productId, quantity, billingTerm, and lineItemNumber (assigned from the array index when omitted). When the product requiresCommitment, pass commitmentTermId from pax8_products_dependencies. provisioningDetails is an array of {key, values}; a plain object is converted.",
     inputSchema: {
       type: "object",
       properties: {
@@ -62,29 +58,34 @@ export const orderTools: Tool[] = [
           type: "string",
           description: "The company ID to create the order for (required)",
         },
+        isMock: {
+          type: "boolean",
+          description:
+            "When true, Pax8 validates the order and does not persist it (isMock query).",
+        },
         lineItems: {
           type: "array",
-          description: "Array of line items for the order (required)",
+          description: "Line items for the order",
           items: {
             type: "object",
             properties: {
-              productId: {
-                type: "string",
-                description: "Product ID (UUID)",
-              },
-              quantity: {
-                type: "number",
-                description: "Number of seats/licenses",
-              },
+              productId: { type: "string", description: "Product UUID" },
+              quantity: { type: "number", description: "Whole number of seats" },
               billingTerm: {
                 type: "string",
                 enum: ["Monthly", "Annual", "2-Year", "3-Year", "One-Time", "Trial", "Activation"],
-                description: "Billing term for this line item",
               },
+              lineItemNumber: {
+                type: "number",
+                description: "Reference number inside this order. Defaults to the 1-based index.",
+              },
+              commitmentTermId: { type: "string" },
+              provisionStartDate: { type: "string" },
+              parentSubscriptionId: { type: "string" },
+              parentLineItemNumber: { type: "number" },
               provisioningDetails: {
-                type: "object",
                 description:
-                  "Product-specific provisioning details (use pax8_products_provisioning to discover required fields)",
+                  "Array of {key, values[]} from pax8_products_provisioning, or a {key: value} object.",
               },
             },
             required: ["productId", "quantity", "billingTerm"],
@@ -107,17 +108,13 @@ export async function handleOrderTool(
 
   switch (name) {
     case "pax8_orders_list": {
-      const params: Record<string, string> = {};
-      const { page, size, companyId, sort } = args as {
+      const { page, size, companyId } = args as {
         page?: number;
         size?: number;
         companyId?: string;
-        sort?: string;
       };
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-      if (companyId) params.companyId = companyId;
-      if (sort) params.sort = sort;
+      const params = pageParams(page, size);
+      assignParam(params, "companyId", companyId);
 
       const response = await client.get("orders", params);
       return {
@@ -134,29 +131,46 @@ export async function handleOrderTool(
     }
 
     case "pax8_orders_create": {
-      const { companyId, lineItems } = args as {
+      const { companyId, lineItems, isMock } = args as {
         companyId: string;
+        isMock?: boolean;
         lineItems: Array<{
           productId: string;
           quantity: number;
           billingTerm: string;
-          provisioningDetails?: Record<string, unknown>;
+          lineItemNumber?: number;
+          commitmentTermId?: string;
+          provisionStartDate?: string;
+          parentSubscriptionId?: string;
+          parentLineItemNumber?: number;
+          provisioningDetails?: unknown;
         }>;
       };
 
       const body = {
         companyId,
-        lineItems: lineItems.map((item) => ({
+        lineItems: lineItems.map((item, index) => ({
           productId: item.productId,
           quantity: item.quantity,
           billingTerm: item.billingTerm,
-          ...(item.provisioningDetails && {
-            provisioningDetails: item.provisioningDetails,
-          }),
+          lineItemNumber: item.lineItemNumber ?? index + 1,
+          ...(item.commitmentTermId ? { commitmentTermId: item.commitmentTermId } : {}),
+          ...(item.provisionStartDate ? { provisionStartDate: item.provisionStartDate } : {}),
+          ...(item.parentSubscriptionId
+            ? { parentSubscriptionId: item.parentSubscriptionId }
+            : {}),
+          ...(item.parentLineItemNumber !== undefined
+            ? { parentLineItemNumber: item.parentLineItemNumber }
+            : {}),
+          ...(item.provisioningDetails !== undefined
+            ? { provisioningDetails: normalizeProvisioning(item.provisioningDetails) }
+            : {}),
         })),
       };
 
-      const order = await client.post("orders", body);
+      const params: Record<string, string> = {};
+      if (isMock === true) params.isMock = "true";
+      const order = await client.post("orders", body, params);
       return {
         content: [{ type: "text", text: JSON.stringify(order, null, 2) }],
       };
@@ -168,4 +182,12 @@ export async function handleOrderTool(
         isError: true,
       };
   }
+}
+
+export function normalizeProvisioning(value: unknown): unknown {
+  if (Array.isArray(value) || value === null || typeof value !== "object") return value;
+  return Object.entries(value as Record<string, unknown>).map(([key, raw]) => ({
+    key,
+    values: Array.isArray(raw) ? raw.map(String) : [String(raw)],
+  }));
 }
