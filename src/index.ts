@@ -59,9 +59,9 @@ const domainDescriptions: Record<Domain, string> = {
   products:
     "Product catalog - browse products, view pricing, and check provisioning details",
   subscriptions:
-    "Subscription lifecycle - list, get, update subscriptions and view usage summaries",
+    "Subscription lifecycle - list and get subscriptions, buy more seats on an existing subscription (confirmed write), and view usage summaries",
   orders:
-    "Order management - list, get, and create orders with line items",
+    "Order management - list and get orders, and place a new product purchase (confirmed write). Seat increases on an existing subscription belong in subscriptions",
   invoices:
     "Invoice retrieval - list invoices, get details, and view line items",
 };

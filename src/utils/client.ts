@@ -144,10 +144,15 @@ export class Pax8Client {
   }
 
   /**
-   * POST request
+   * POST request. Optional query params are appended to the path
+   * (for example `isMock=true` on POST /orders).
    */
-  async post(path: string, body: unknown): Promise<unknown> {
-    return this.request("POST", path, undefined, body);
+  async post(
+    path: string,
+    body: unknown,
+    params?: Record<string, string>
+  ): Promise<unknown> {
+    return this.request("POST", path, params, body);
   }
 
   /**
