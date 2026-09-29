@@ -98,14 +98,39 @@ Tools are organized into domains. Use `pax8_navigate` to select a domain, then u
 
 - `pax8_subscriptions_list` — List subscriptions with filters
 - `pax8_subscriptions_get` — Get subscription by ID
-- `pax8_subscriptions_update` — Update subscription quantity or billing term
+- `pax8_subscriptions_update` — **Write.** Buy more seats on an existing subscription, or change billing term / start date
 - `pax8_subscriptions_usage` — Get usage summary
 
 ### Orders
 
 - `pax8_orders_list` — List orders with optional company filter
 - `pax8_orders_get` — Get order by ID
-- `pax8_orders_create` — Create a new order with line items
+- `pax8_orders_create` — **Write.** Place a new product purchase (not a seat increase)
+
+## Write tools
+
+`pax8_subscriptions_update` and `pax8_orders_create` change what the partner is billed for. Both refuse to call Pax8 unless the caller passes `confirm: true` (boolean). `pax8_orders_create` with `isMock: true` only validates and does not require `confirm`.
+
+Buy one more seat of a product the company already subscribes to with `pax8_subscriptions_update`:
+
+- `subscriptionId` — from `pax8_subscriptions_list` / `pax8_subscriptions_get`
+- `increaseBy: 1`
+- `confirm: true`
+
+That reads the current quantity and sends `PUT /v1/subscriptions/{subscriptionId}` with `quantity` set to current + `increaseBy`. This is the Pax8 call behind a "Purchased" action that should add a Microsoft 365 seat and then retry license assignment. Do not use `pax8_orders_create` for that case. Pax8's create-order line item does not take the existing subscription id as a quantity change; `POST /v1/orders` starts a new purchase.
+
+Seat decreases are refused unless `allowDecrease: true`, and only when the user explicitly asked to remove seats. Quantity `0` is refused. This tool does not cancel a subscription and does not change price. Pax8 itself rejects updates to subscriptions that have not started yet; the tool also refuses `Cancelled` and `PendingCancel` records before the PUT.
+
+`pax8_orders_create` is for a product the company does not already have. It sends `POST /v1/orders`. Pax8 requires `lineItemNumber` on each line (filled from the 1-based index when omitted), a positive whole-number `quantity`, and `billingTerm`. Pass `isMock: true` to validate without storing the order. Scheduled or future-dated orders are not supported by Pax8.
+
+## Conduit
+
+Conduit's Pax8 grant today is the read-only set `list-companies`, `list-products`, `lookup-product`, `get-product-by-uuid`, `list-subscriptions`, `list-orders`, and `list-invoices` (hyphenated `pax8-*` names in the gateway). Shipping this image does not by itself put the write tools in a session. Conduit still needs a grant/tier/tool-list change for:
+
+- `pax8_subscriptions_update` (suggested grant alias `pax8-update-subscription`)
+- `pax8_orders_create` (suggested grant alias `pax8-create-order`)
+
+On this server, domain tools are listed after `pax8_navigate`. A gateway that intersects the grant with the initial `tools/list` (navigation only) will not see the write tools until that discovery behavior is updated separately.
 
 ### Invoices
 

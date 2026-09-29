@@ -65,17 +65,33 @@ export const subscriptionTools: Tool[] = [
   {
     name: "pax8_subscriptions_update",
     description:
-      "Update an existing subscription. Use this to change quantity or billing term. Only specify the fields you want to change.",
+      "WRITE tool. Buys more seats on a subscription the company already has, via PUT https://api.pax8.com/v1/subscriptions/{subscriptionId}. This is the path for m365-provisioning-bot \"Purchased\": pass increaseBy=1 and confirm=true. The server reads the current quantity and sends quantity = current + increaseBy. Do not use pax8_orders_create to add a seat to an existing subscription. confirm must be boolean true or nothing is sent. A lower quantity is refused unless allowDecrease=true, and only when the user explicitly asked to remove seats. Quantity 0 is refused (this does not cancel). Pax8 does not support this call for subscriptions that have not started yet, or that are Cancelled or PendingCancel. At least one of increaseBy, quantity, billingTerm, or startDate is required. Does not change price.",
     inputSchema: {
       type: "object",
       properties: {
         subscriptionId: {
           type: "string",
-          description: "The subscription ID to update (required)",
+          description: "The subscription ID to update (UUID, required)",
+        },
+        confirm: {
+          type: "boolean",
+          description:
+            "Must be true. Confirms this billed write. The call is refused when confirm is omitted or false.",
+        },
+        increaseBy: {
+          type: "number",
+          description:
+            "Positive whole number of seats to add to the current quantity. Use 1 to buy one more seat. Do not also pass quantity.",
         },
         quantity: {
           type: "number",
-          description: "New seat/license quantity",
+          description:
+            "Absolute new seat count (whole number >= 1). Refused when it is lower than the current quantity unless allowDecrease is true.",
+        },
+        allowDecrease: {
+          type: "boolean",
+          description:
+            "Must be true to set a quantity below the current seat count. Never set this unless the user explicitly asked to remove seats.",
         },
         billingTerm: {
           type: "string",
@@ -85,10 +101,10 @@ export const subscriptionTools: Tool[] = [
         startDate: {
           type: "string",
           description:
-            "New start date for the subscription change (ISO 8601 format)",
+            "New start date for the subscription change (ISO 8601 format). Pax8 rejects updates when the subscription start is still in the future.",
         },
       },
-      required: ["subscriptionId"],
+      required: ["subscriptionId", "confirm"],
     },
   },
   {
@@ -173,21 +189,18 @@ export async function handleSubscriptionTool(
     }
 
     case "pax8_subscriptions_update": {
-      const { subscriptionId, ...updateData } = args as {
-        subscriptionId: string;
-        quantity?: number;
-        billingTerm?: string;
-        startDate?: string;
-      };
+      const planned = planSubscriptionUpdate(args);
+      if (!planned.ok) return toolError(planned.message);
 
-      const body: Record<string, unknown> = {};
-      if (updateData.quantity !== undefined) body.quantity = updateData.quantity;
-      if (updateData.billingTerm) body.billingTerm = updateData.billingTerm;
-      if (updateData.startDate) body.startDate = updateData.startDate;
+      const current = await client.get(
+        `subscriptions/${planned.plan.subscriptionId}`
+      );
+      const update = subscriptionUpdateBody(current, planned.plan);
+      if (!update.ok) return toolError(update.message);
 
       const subscription = await client.put(
-        `subscriptions/${subscriptionId}`,
-        body
+        `subscriptions/${planned.plan.subscriptionId}`,
+        update.body
       );
       return {
         content: [
@@ -214,4 +227,232 @@ export async function handleSubscriptionTool(
         isError: true,
       };
   }
+}
+
+const BILLING_TERMS = new Set([
+  "Monthly",
+  "Annual",
+  "2-Year",
+  "3-Year",
+  "One-Time",
+  "Trial",
+  "Activation",
+]);
+
+const NON_UPDATABLE_STATUSES = new Set(["Cancelled", "PendingCancel"]);
+
+function toolError(message: string): {
+  content: { type: "text"; text: string }[];
+  isError: true;
+} {
+  return {
+    content: [{ type: "text", text: `Error: ${message}` }],
+    isError: true,
+  };
+}
+
+function isWholeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
+}
+
+export interface SubscriptionUpdatePlan {
+  subscriptionId: string;
+  increaseBy?: number;
+  absoluteQuantity?: number;
+  allowDecrease: boolean;
+  extra: Record<string, unknown>;
+}
+
+/**
+ * Validate a subscription write before any Pax8 call.
+ * Quantity math that needs the current record happens in subscriptionUpdateBody.
+ */
+export function planSubscriptionUpdate(
+  args: Record<string, unknown>
+): { ok: true; plan: SubscriptionUpdatePlan } | { ok: false; message: string } {
+  const subscriptionId = args.subscriptionId;
+  if (typeof subscriptionId !== "string" || subscriptionId.trim() === "") {
+    return { ok: false, message: "subscriptionId is required." };
+  }
+  if (args.confirm !== true) {
+    return {
+      ok: false,
+      message:
+        "Refusing to update a subscription. pax8_subscriptions_update is a write tool and changes billed seats. Pass confirm=true only after the user explicitly asked to buy or change this subscription.",
+    };
+  }
+  if (args.price !== undefined) {
+    return {
+      ok: false,
+      message:
+        "Refusing to change price. pax8_subscriptions_update does not send price. Omit price and pass the seat or term change you want.",
+    };
+  }
+
+  const hasIncrease = args.increaseBy !== undefined;
+  const hasQuantity = args.quantity !== undefined;
+  if (hasIncrease && hasQuantity) {
+    return {
+      ok: false,
+      message:
+        "Pass increaseBy or quantity, not both. increaseBy adds seats to the current quantity (use 1 to buy one more seat). quantity sets the absolute seat count.",
+    };
+  }
+
+  let increaseBy: number | undefined;
+  if (hasIncrease) {
+    if (!isWholeNumber(args.increaseBy) || args.increaseBy < 1) {
+      return {
+        ok: false,
+        message: "increaseBy must be a positive whole number of seats to add.",
+      };
+    }
+    increaseBy = args.increaseBy;
+  }
+
+  let absoluteQuantity: number | undefined;
+  if (hasQuantity) {
+    if (!isWholeNumber(args.quantity) || args.quantity < 1) {
+      return {
+        ok: false,
+        message:
+          "quantity must be a whole number of at least 1. This tool does not cancel a subscription or set quantity to 0.",
+      };
+    }
+    absoluteQuantity = args.quantity;
+  }
+
+  const extra: Record<string, unknown> = {};
+  if (args.billingTerm !== undefined) {
+    if (typeof args.billingTerm !== "string" || !BILLING_TERMS.has(args.billingTerm)) {
+      return {
+        ok: false,
+        message:
+          "billingTerm must be one of Monthly, Annual, 2-Year, 3-Year, One-Time, Trial, Activation.",
+      };
+    }
+    extra.billingTerm = args.billingTerm;
+  }
+  if (args.startDate !== undefined) {
+    if (typeof args.startDate !== "string" || args.startDate.trim() === "") {
+      return {
+        ok: false,
+        message: "startDate must be an ISO 8601 date-time string.",
+      };
+    }
+    extra.startDate = args.startDate;
+  }
+
+  if (
+    increaseBy === undefined &&
+    absoluteQuantity === undefined &&
+    Object.keys(extra).length === 0
+  ) {
+    return {
+      ok: false,
+      message:
+        "Nothing to update. Pass increaseBy (preferred when buying seats), quantity, billingTerm, or startDate.",
+    };
+  }
+
+  return {
+    ok: true,
+    plan: {
+      subscriptionId,
+      increaseBy,
+      absoluteQuantity,
+      allowDecrease: args.allowDecrease === true,
+      extra,
+    },
+  };
+}
+
+/**
+ * Turn a planned write plus the current subscription into the PUT body.
+ * Refuses decreases, future-dated subscriptions, and cancelled records.
+ */
+export function subscriptionUpdateBody(
+  subscription: unknown,
+  plan: SubscriptionUpdatePlan,
+  now: Date = new Date()
+): { ok: true; body: Record<string, unknown> } | { ok: false; message: string } {
+  if (!subscription || typeof subscription !== "object") {
+    return {
+      ok: false,
+      message: "Pax8 did not return a subscription object to update.",
+    };
+  }
+  const record = subscription as Record<string, unknown>;
+
+  const status = record.status;
+  if (typeof status === "string" && NON_UPDATABLE_STATUSES.has(status)) {
+    return {
+      ok: false,
+      message: `Refusing to update a subscription with status ${status}. Buy seats on an active subscription, or create a new order with pax8_orders_create if this product must be purchased again.`,
+    };
+  }
+
+  if (typeof record.startDate === "string") {
+    const start = new Date(record.startDate);
+    if (!Number.isNaN(start.getTime()) && start.getTime() > now.getTime()) {
+      return {
+        ok: false,
+        message:
+          "Pax8 does not support updates to subscriptions whose start date is still in the future. Nothing was changed.",
+      };
+    }
+  }
+
+  const body: Record<string, unknown> = { ...plan.extra };
+
+  if (plan.increaseBy !== undefined || plan.absoluteQuantity !== undefined) {
+    const current = record.quantity;
+    if (typeof current !== "number" || !Number.isFinite(current)) {
+      return {
+        ok: false,
+        message:
+          "Cannot change quantity because the current subscription quantity is missing or not a number. Nothing was changed.",
+      };
+    }
+
+    const next =
+      plan.increaseBy !== undefined
+        ? current + plan.increaseBy
+        : plan.absoluteQuantity!;
+    if (!Number.isInteger(next)) {
+      return {
+        ok: false,
+        message: `Refusing non-whole quantity ${next}. Nothing was changed.`,
+      };
+    }
+    if (next < current && !plan.allowDecrease) {
+      return {
+        ok: false,
+        message: `Refusing to decrease quantity from ${current} to ${next}. Seat decreases are not the default. Pass allowDecrease=true only when the user explicitly asked to remove seats.`,
+      };
+    }
+    if (next < 1) {
+      return {
+        ok: false,
+        message:
+          "Refusing to set quantity below 1. This tool does not cancel a subscription.",
+      };
+    }
+    if (next !== current) {
+      body.quantity = next;
+    }
+  }
+
+  if (Object.keys(body).length === 0) {
+    const current = record.quantity;
+    return {
+      ok: false,
+      message:
+        typeof current === "number"
+          ? `Quantity is already ${current}. Nothing was changed.`
+          : "No subscription change to apply. Nothing was changed.",
+    };
+  }
+
+  return { ok: true, body };
 }

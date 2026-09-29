@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Confirmed write tools for buying seats and placing orders.** `pax8_subscriptions_update` is the path for adding seats to an existing subscription (`PUT /v1/subscriptions/{id}`): pass `increaseBy` (use `1` to buy one more seat) and `confirm: true`. The server reads the current quantity and sends the new total. A lower quantity is refused unless `allowDecrease: true`. `pax8_orders_create` places a new product purchase (`POST /v1/orders`) and also requires `confirm: true`, except `isMock: true`, which only validates. Order lines include Pax8's required `lineItemNumber`. Neither tool changes price, and neither cancels a subscription.
+
 - **Interactive subscription card via MCP Apps (SEP-1865).** `pax8_subscriptions_get`
   results now render as an interactive card in MCP Apps hosts (Claude
   Desktop/web, and other hosts advertising the `io.modelcontextprotocol/ui`
