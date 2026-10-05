@@ -1,37 +1,47 @@
 /**
- * Companies domain tools for Pax8 MCP Server
+ * Companies domain tools for Pax8 MCP Server.
+ *
+ * List filters follow the Partner API (city, country, state, postal code,
+ * status, billing flags). The list endpoint has no server-side name query,
+ * so `name` scans pages client-side.
  */
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { getClient } from "../utils/client.js";
+import { assignParam, pageParams } from "../utils/paging.js";
 
-/**
- * Company domain tool definitions
- */
+const COMPANY_STATUS = ["Active", "Inactive", "Deleted"] as const;
+
 export const companyTools: Tool[] = [
   {
     name: "pax8_companies_list",
     description:
-      "List companies in Pax8 with pagination. Optionally filter by company name. Returns company details including name, address, and status.",
+      "List Pax8 companies. Server filters: status, city, country, stateOrProvince, postalCode, and billing flags. `name` is a case-insensitive contains match scanned across pages (the Partner API has no name query). Returns the page envelope plus matches.",
     inputSchema: {
       type: "object",
       properties: {
-        page: {
-          type: "number",
-          description: "Page number (0-indexed, default: 0)",
-        },
-        size: {
-          type: "number",
-          description: "Number of items per page (default: 50, max: 200)",
-        },
+        page: { type: "number", description: "Page number (0-indexed, default 0)" },
+        size: { type: "number", description: "Page size (default 50, max 200)" },
         name: {
           type: "string",
-          description: "Filter companies by name (partial match)",
+          description:
+            "Case-insensitive substring matched against company name. Scans up to maxPages pages starting at page.",
         },
+        maxPages: {
+          type: "number",
+          description: "Pages to scan when name is set (default 5, max 20)",
+        },
+        status: { type: "string", enum: [...COMPANY_STATUS] },
+        city: { type: "string" },
+        country: { type: "string", description: "Country value as stored by Pax8" },
+        stateOrProvince: { type: "string" },
+        postalCode: { type: "string" },
+        selfServiceAllowed: { type: "boolean" },
+        billOnBehalfOfEnabled: { type: "boolean" },
+        orderApprovalRequired: { type: "boolean" },
         sort: {
           type: "string",
-          description:
-            "Sort field and direction (e.g., 'name,asc' or 'name,desc')",
+          description: "field,direction. Fields: name, city, country, stateOrProvince, postalCode. Example: name,asc",
         },
       },
     },
@@ -39,14 +49,11 @@ export const companyTools: Tool[] = [
   {
     name: "pax8_companies_get",
     description:
-      "Get detailed information about a specific company by its ID. Returns full company profile including address, phone, and website.",
+      "Get one company by UUID, including address, status, and billing flags.",
     inputSchema: {
       type: "object",
       properties: {
-        companyId: {
-          type: "string",
-          description: "The unique company ID (UUID)",
-        },
+        companyId: { type: "string", description: "Company UUID" },
       },
       required: ["companyId"],
     },
@@ -54,85 +61,162 @@ export const companyTools: Tool[] = [
   {
     name: "pax8_companies_create",
     description:
-      "Create a new company in Pax8. Name and address fields are required.",
+      "Create a company. A company stays Inactive until it has a primary Admin, Billing, and Technical contact. Pass `contacts` to create it Active in one call. Pax8 also expects phone, website, and the three billing flags.",
     inputSchema: {
       type: "object",
       properties: {
-        name: {
-          type: "string",
-          description: "Company name (required)",
-        },
-        street: {
-          type: "string",
-          description: "Street address (required)",
-        },
-        city: {
-          type: "string",
-          description: "City (required)",
-        },
-        stateOrProvince: {
-          type: "string",
-          description: "State or province (required)",
-        },
-        postalCode: {
-          type: "string",
-          description: "Postal/ZIP code (required)",
-        },
-        country: {
-          type: "string",
-          description: "Country code, e.g., 'US' (required)",
-        },
-        phone: {
-          type: "string",
-          description: "Company phone number",
-        },
-        website: {
-          type: "string",
-          description: "Company website URL",
-        },
-        billOnBehalfOfEnabled: {
-          type: "boolean",
-          description: "Whether bill-on-behalf-of is enabled",
+        name: { type: "string" },
+        street: { type: "string" },
+        street2: { type: "string" },
+        city: { type: "string" },
+        stateOrProvince: { type: "string" },
+        postalCode: { type: "string" },
+        country: { type: "string", description: "ISO 3166-1 alpha-2, e.g. US" },
+        phone: { type: "string" },
+        website: { type: "string" },
+        externalId: { type: "string", description: "Partner PSA/CRM id" },
+        billOnBehalfOfEnabled: { type: "boolean" },
+        selfServiceAllowed: { type: "boolean" },
+        orderApprovalRequired: { type: "boolean" },
+        contacts: {
+          type: "array",
+          description:
+            "Optional contacts created with the company. Include primary Admin, Billing, and Technical to activate immediately.",
+          items: {
+            type: "object",
+            properties: {
+              firstName: { type: "string" },
+              lastName: { type: "string" },
+              email: { type: "string" },
+              phone: { type: "string" },
+              types: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    type: { type: "string", enum: ["Admin", "Billing", "Technical"] },
+                    primary: { type: "boolean" },
+                  },
+                  required: ["type", "primary"],
+                },
+              },
+            },
+            required: ["firstName", "lastName", "email", "phone"],
+          },
         },
       },
-      required: [
-        "name",
-        "street",
-        "city",
-        "stateOrProvince",
-        "postalCode",
-        "country",
-      ],
+      required: ["name", "street", "city", "stateOrProvince", "postalCode", "country"],
     },
   },
   {
-    name: "pax8_companies_contacts_list",
+    name: "pax8_companies_update",
     description:
-      "List contacts for a specific company. Returns contact details including name, email, and phone.",
+      "Patch an existing company. Send only the fields that should change.",
     inputSchema: {
       type: "object",
       properties: {
-        companyId: {
-          type: "string",
-          description: "The company ID to list contacts for (required)",
-        },
-        page: {
-          type: "number",
-          description: "Page number (0-indexed, default: 0)",
-        },
-        size: {
-          type: "number",
-          description: "Number of items per page (default: 50, max: 200)",
-        },
+        companyId: { type: "string" },
+        name: { type: "string" },
+        street: { type: "string" },
+        street2: { type: "string" },
+        city: { type: "string" },
+        stateOrProvince: { type: "string" },
+        postalCode: { type: "string" },
+        country: { type: "string" },
+        phone: { type: "string" },
+        website: { type: "string" },
+        externalId: { type: "string" },
+        billOnBehalfOfEnabled: { type: "boolean" },
+        selfServiceAllowed: { type: "boolean" },
+        orderApprovalRequired: { type: "boolean" },
       },
       required: ["companyId"],
     },
   },
+  {
+    name: "pax8_companies_contacts_list",
+    description: "List contacts for a company, newest first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        companyId: { type: "string" },
+        page: { type: "number" },
+        size: { type: "number" },
+      },
+      required: ["companyId"],
+    },
+  },
+  {
+    name: "pax8_companies_contacts_get",
+    description: "Get one company contact by UUID.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        companyId: { type: "string" },
+        contactId: { type: "string" },
+      },
+      required: ["companyId", "contactId"],
+    },
+  },
+  {
+    name: "pax8_companies_contacts_create",
+    description:
+      "Create a contact. A company needs a primary contact of each type (Admin, Billing, Technical) before Pax8 marks it Active. One person can be primary for every type.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        companyId: { type: "string" },
+        firstName: { type: "string" },
+        lastName: { type: "string" },
+        email: { type: "string" },
+        phone: { type: "string" },
+        types: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["Admin", "Billing", "Technical"] },
+              primary: { type: "boolean" },
+            },
+            required: ["type", "primary"],
+          },
+        },
+      },
+      required: ["companyId", "firstName", "lastName", "email", "phone", "types"],
+    },
+  },
 ];
 
-/**
- * Handle company domain tool calls
- */
+interface CompanyListArgs {
+  page?: number;
+  size?: number;
+  name?: string;
+  maxPages?: number;
+  status?: string;
+  city?: string;
+  country?: string;
+  stateOrProvince?: string;
+  postalCode?: string;
+  selfServiceAllowed?: boolean;
+  billOnBehalfOfEnabled?: boolean;
+  orderApprovalRequired?: boolean;
+  sort?: string;
+}
+
+function companyFilterParams(args: CompanyListArgs): Record<string, string> {
+  const params = pageParams(args.page, args.size);
+  assignParam(params, "status", args.status);
+  assignParam(params, "city", args.city);
+  assignParam(params, "country", args.country);
+  assignParam(params, "stateOrProvince", args.stateOrProvince);
+  assignParam(params, "postalCode", args.postalCode);
+  assignParam(params, "selfServiceAllowed", args.selfServiceAllowed);
+  assignParam(params, "billOnBehalfOfEnabled", args.billOnBehalfOfEnabled);
+  assignParam(params, "orderApprovalRequired", args.orderApprovalRequired);
+  assignParam(params, "sort", args.sort);
+  return params;
+}
+
 export async function handleCompanyTool(
   name: string,
   args: Record<string, unknown>
@@ -141,74 +225,58 @@ export async function handleCompanyTool(
 
   switch (name) {
     case "pax8_companies_list": {
-      const params: Record<string, string> = {};
-      const { page, size, name: nameFilter, sort } = args as {
-        page?: number;
-        size?: number;
-        name?: string;
-        sort?: string;
-      };
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-      if (nameFilter) params.name = nameFilter;
-      if (sort) params.sort = sort;
+      const listArgs = args as CompanyListArgs;
+      const params = companyFilterParams(listArgs);
+      if (!listArgs.name) {
+        const response = await client.get("companies", params);
+        return json(response);
+      }
 
-      const response = await client.get("companies", params);
-      return {
-        content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
-      };
+      const needle = listArgs.name.toLowerCase();
+      const limit = Math.min(20, Math.max(1, Math.floor(listArgs.maxPages ?? 5)));
+      const start = listArgs.page ?? 0;
+      const matches: unknown[] = [];
+      let scanned = 0;
+      let totalPages = 1;
+      for (let i = 0; i < limit && start + i < totalPages; i++) {
+        const response = (await client.get("companies", {
+          ...params,
+          page: String(start + i),
+        })) as { content?: unknown[]; page?: { totalPages?: number } };
+        scanned++;
+        totalPages = response.page?.totalPages ?? 1;
+        for (const row of response.content ?? []) {
+          const companyName =
+            row && typeof row === "object" && "name" in row
+              ? String((row as { name?: unknown }).name ?? "")
+              : "";
+          if (companyName.toLowerCase().includes(needle)) matches.push(row);
+        }
+      }
+      return json({
+        content: matches,
+        page: {
+          scannedPages: scanned,
+          matched: matches.length,
+          truncated: start + scanned < totalPages,
+          name: listArgs.name,
+        },
+      });
     }
 
     case "pax8_companies_get": {
       const { companyId } = args as { companyId: string };
-      const company = await client.get(`companies/${companyId}`);
-      return {
-        content: [{ type: "text", text: JSON.stringify(company, null, 2) }],
-      };
+      return json(await client.get(`companies/${companyId}`));
     }
 
     case "pax8_companies_create": {
-      const {
-        name: companyName,
-        street,
-        city,
-        stateOrProvince,
-        postalCode,
-        country,
-        phone,
-        website,
-        billOnBehalfOfEnabled,
-      } = args as {
-        name: string;
-        street: string;
-        city: string;
-        stateOrProvince: string;
-        postalCode: string;
-        country: string;
-        phone?: string;
-        website?: string;
-        billOnBehalfOfEnabled?: boolean;
-      };
+      const body = companyWriteBody(args);
+      return json(await client.post("companies", body));
+    }
 
-      const body: Record<string, unknown> = {
-        name: companyName,
-        address: {
-          street,
-          city,
-          stateOrProvince,
-          postalCode,
-          country,
-        },
-      };
-      if (phone) body.phone = phone;
-      if (website) body.website = website;
-      if (billOnBehalfOfEnabled !== undefined)
-        body.billOnBehalfOfEnabled = billOnBehalfOfEnabled;
-
-      const company = await client.post("companies", body);
-      return {
-        content: [{ type: "text", text: JSON.stringify(company, null, 2) }],
-      };
+    case "pax8_companies_update": {
+      const { companyId, ...rest } = args as { companyId: string };
+      return json(await client.patch(`companies/${companyId}`, companyWriteBody(rest)));
     }
 
     case "pax8_companies_contacts_list": {
@@ -217,17 +285,34 @@ export async function handleCompanyTool(
         page?: number;
         size?: number;
       };
-      const params: Record<string, string> = {};
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-
-      const response = await client.get(
-        `companies/${companyId}/contacts`,
-        params
+      return json(
+        await client.get(`companies/${companyId}/contacts`, pageParams(page, size))
       );
-      return {
-        content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
+    }
+
+    case "pax8_companies_contacts_get": {
+      const { companyId, contactId } = args as { companyId: string; contactId: string };
+      return json(await client.get(`companies/${companyId}/contacts/${contactId}`));
+    }
+
+    case "pax8_companies_contacts_create": {
+      const { companyId, firstName, lastName, email, phone, types } = args as {
+        companyId: string;
+        firstName: string;
+        lastName: string;
+        email: string;
+        phone: string;
+        types: unknown;
       };
+      return json(
+        await client.post(`companies/${companyId}/contacts`, {
+          firstName,
+          lastName,
+          email,
+          phone,
+          types,
+        })
+      );
     }
 
     default:
@@ -236,4 +321,30 @@ export async function handleCompanyTool(
         isError: true,
       };
   }
+}
+
+function companyWriteBody(args: Record<string, unknown>): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  for (const key of [
+    "name",
+    "phone",
+    "website",
+    "externalId",
+    "billOnBehalfOfEnabled",
+    "selfServiceAllowed",
+    "orderApprovalRequired",
+    "contacts",
+  ]) {
+    if (args[key] !== undefined) body[key] = args[key];
+  }
+  const address: Record<string, unknown> = {};
+  for (const key of ["street", "street2", "city", "stateOrProvince", "postalCode", "country"]) {
+    if (args[key] !== undefined) address[key] = args[key];
+  }
+  if (Object.keys(address).length > 0) body.address = address;
+  return body;
+}
+
+function json(data: unknown): { content: { type: "text"; text: string }[] } {
+  return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
 }

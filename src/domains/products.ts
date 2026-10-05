@@ -1,56 +1,74 @@
 /**
- * Products domain tools for Pax8 MCP Server
+ * Products domain tools for Pax8 MCP Server.
+ *
+ * Catalog search uses the Partner `search` query (name, vendor, SKU, id).
+ * Pricing is company-specific when companyId is supplied and is reshaped
+ * into buy-rate rows (partner cost vs suggested retail).
  */
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { getClient } from "../utils/client.js";
+import { assignParam, pageParams } from "../utils/paging.js";
+import { withBuyRates } from "../utils/pricing.js";
 
-/**
- * Product domain tool definitions
- */
+const BILLING_TERMS = [
+  "Monthly",
+  "Annual",
+  "2-Year",
+  "3-Year",
+  "One-Time",
+  "Trial",
+  "Activation",
+] as const;
+
 export const productTools: Tool[] = [
   {
     name: "pax8_products_list",
     description:
-      "List products in the Pax8 catalog with pagination. Optionally filter by vendor or product name. Returns product details including name, vendor, and status.",
+      "List Pax8 catalog products. Filter with search (name, vendor, SKU, or id) and vendorName. Returns the API page envelope.",
     inputSchema: {
       type: "object",
       properties: {
-        page: {
-          type: "number",
-          description: "Page number (0-indexed, default: 0)",
-        },
-        size: {
-          type: "number",
-          description: "Number of items per page (default: 50, max: 200)",
-        },
-        vendorName: {
+        page: { type: "number", description: "Page number (0-indexed, default 0)" },
+        size: { type: "number", description: "Page size (default 50, max 200)" },
+        search: {
           type: "string",
-          description: "Filter by vendor name (e.g., 'Microsoft')",
+          description: "Search name, vendor, SKU, and id. `name` is accepted as an alias.",
         },
         name: {
           type: "string",
-          description: "Filter by product name (partial match)",
+          description: "Alias of search, kept for older callers.",
         },
+        vendorName: { type: "string", description: "Exact vendor name, e.g. Microsoft" },
         sort: {
           type: "string",
-          description:
-            "Sort field and direction (e.g., 'name,asc' or 'vendorName,desc')",
+          description: "name or vendor, with optional direction. Example: name,asc",
         },
       },
     },
   },
   {
-    name: "pax8_products_get",
+    name: "pax8_products_lookup",
     description:
-      "Get detailed information about a specific product by its ID. Returns full product details including vendor, name, and available billing terms.",
+      "Look up catalog products by a search string (name, vendor, SKU, or id), optionally narrowed to one vendor. Prefer this over paging the full catalog.",
     inputSchema: {
       type: "object",
       properties: {
-        productId: {
-          type: "string",
-          description: "The unique product ID (UUID)",
-        },
+        search: { type: "string", description: "Name, vendor, SKU, or product id" },
+        vendorName: { type: "string" },
+        page: { type: "number" },
+        size: { type: "number" },
+      },
+      required: ["search"],
+    },
+  },
+  {
+    name: "pax8_products_get",
+    description: "Get one product by UUID, including SKU, vendorSku, and requiresCommitment.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        productId: { type: "string", description: "Product UUID" },
       },
       required: ["productId"],
     },
@@ -58,39 +76,64 @@ export const productTools: Tool[] = [
   {
     name: "pax8_products_pricing",
     description:
-      "Get pricing information for a specific product. Returns available pricing tiers, billing terms, and rates.",
+      "Get live pricing for a product. Pass companyId for that customer's rates. The result includes the raw Pax8 payload plus buyRates: partnerBuyRate, suggestedRetailPrice, and margin for each quantity band. Pass quantity to flag the matching band.",
     inputSchema: {
       type: "object",
       properties: {
-        productId: {
+        productId: { type: "string" },
+        companyId: {
           type: "string",
-          description: "The product ID to get pricing for (required)",
+          description: "Company UUID. Omit for the partner default rate card.",
+        },
+        quantity: {
+          type: "number",
+          description: "Seat count used to mark the matching rate band",
         },
       },
       required: ["productId"],
     },
   },
   {
-    name: "pax8_products_provisioning",
+    name: "pax8_products_buy_rates",
     description:
-      "Get provisioning details for a specific product. Returns required provisioning fields and dependencies.",
+      "Buy-rate view of product pricing for margin checks. Requires companyId so the rate card is the one Pax8 will bill for that customer. Returns partnerBuyRate, suggestedRetailPrice, margin, and the band that matches quantity when provided.",
     inputSchema: {
       type: "object",
       properties: {
-        productId: {
-          type: "string",
-          description:
-            "The product ID to get provisioning details for (required)",
-        },
+        productId: { type: "string" },
+        companyId: { type: "string" },
+        quantity: { type: "number" },
+        billingTerm: { type: "string", enum: [...BILLING_TERMS] },
+      },
+      required: ["productId", "companyId"],
+    },
+  },
+  {
+    name: "pax8_products_provisioning",
+    description:
+      "Get provisioning fields required to order a product (GET /products/{id}/provision-details). Each field has a key, valueType, and possibleValues.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        productId: { type: "string" },
+      },
+      required: ["productId"],
+    },
+  },
+  {
+    name: "pax8_products_dependencies",
+    description:
+      "Get commitment and product dependencies for a product. Use commitmentDependencies to pick commitmentTermId when requiresCommitment is true. The commitment term must be at least as long as the billing term.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        productId: { type: "string" },
       },
       required: ["productId"],
     },
   },
 ];
 
-/**
- * Handle product domain tool calls
- */
 export async function handleProductTool(
   name: string,
   args: Record<string, unknown>
@@ -98,53 +141,64 @@ export async function handleProductTool(
   const client = getClient();
 
   switch (name) {
-    case "pax8_products_list": {
-      const params: Record<string, string> = {};
-      const { page, size, vendorName, name: nameFilter, sort } = args as {
+    case "pax8_products_list":
+    case "pax8_products_lookup": {
+      const { page, size, search, name: nameFilter, vendorName, sort } = args as {
         page?: number;
         size?: number;
-        vendorName?: string;
+        search?: string;
         name?: string;
+        vendorName?: string;
         sort?: string;
       };
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-      if (vendorName) params.vendorName = vendorName;
-      if (nameFilter) params.name = nameFilter;
-      if (sort) params.sort = sort;
-
-      const response = await client.get("products", params);
-      return {
-        content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
-      };
+      const params = pageParams(page, size);
+      assignParam(params, "search", search || nameFilter);
+      assignParam(params, "vendorName", vendorName);
+      assignParam(params, "sort", sort);
+      return json(await client.get("products", params));
     }
 
     case "pax8_products_get": {
       const { productId } = args as { productId: string };
-      const product = await client.get(`products/${productId}`);
-      return {
-        content: [{ type: "text", text: JSON.stringify(product, null, 2) }],
-      };
+      return json(await client.get(`products/${productId}`));
     }
 
-    case "pax8_products_pricing": {
-      const { productId } = args as { productId: string };
-      const pricing = await client.get(`products/${productId}/pricing`);
-      return {
-        content: [{ type: "text", text: JSON.stringify(pricing, null, 2) }],
+    case "pax8_products_pricing":
+    case "pax8_products_buy_rates": {
+      const { productId, companyId, quantity, billingTerm } = args as {
+        productId: string;
+        companyId?: string;
+        quantity?: number;
+        billingTerm?: string;
       };
+      const params: Record<string, string> = {};
+      assignParam(params, "companyId", companyId);
+      const pricing = await client.get(`products/${productId}/pricing`, params);
+      const shaped = withBuyRates(pricing, quantity);
+      if (
+        name === "pax8_products_buy_rates" &&
+        billingTerm &&
+        shaped &&
+        typeof shaped === "object" &&
+        Array.isArray((shaped as { buyRates?: unknown }).buyRates)
+      ) {
+        const all = (shaped as { buyRates: Array<{ billingTerm?: string }> }).buyRates;
+        return json({
+          ...(shaped as Record<string, unknown>),
+          buyRates: all.filter((row) => row.billingTerm === billingTerm),
+        });
+      }
+      return json(shaped);
     }
 
     case "pax8_products_provisioning": {
       const { productId } = args as { productId: string };
-      const provisioning = await client.get(
-        `products/${productId}/provisioning-details`
-      );
-      return {
-        content: [
-          { type: "text", text: JSON.stringify(provisioning, null, 2) },
-        ],
-      };
+      return json(await client.get(`products/${productId}/provision-details`));
+    }
+
+    case "pax8_products_dependencies": {
+      const { productId } = args as { productId: string };
+      return json(await client.get(`products/${productId}/dependencies`));
     }
 
     default:
@@ -153,4 +207,8 @@ export async function handleProductTool(
         isError: true,
       };
   }
+}
+
+function json(data: unknown): { content: { type: "text"; text: string }[] } {
+  return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
 }

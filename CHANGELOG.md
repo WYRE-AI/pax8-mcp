@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Fleet HTTP and CI alignment.** `POST /mcp` verifies `X-Gateway-S2S` when `CONDUIT_S2S_SECRET` is set and leaves enforcement off when it is empty. `.github/workflows/ci.yml` typechecks, lints, tests, and builds on Node 20 and 22. The release workflow calls `WYRE-AI/reusable-workflows` and publishes `ghcr.io/wyre-ai/pax8-mcp`. Container App deploy stays disabled, matching the rest of the fleet. Image labels and `server.json` now point at `WYRE-AI`.
+- **Full tool catalog plus Conduit grant aliases.** `tools/list` returns every tool. The seven hyphenated grant names (`pax8-list-companies`, `pax8-list-products`, `pax8-lookup-product`, `pax8-get-product-by-uuid`, `pax8-list-subscriptions`, `pax8-list-orders`, `pax8-list-invoices`) call the same handlers as the `pax8_*` tools.
+- **Partner API coverage beyond list/get.** Company filters and name scan, contact create, company update, product dependencies, company-specific buy rates (partner cost, suggested retail, margin), subscription history and confirmed cancel, per-day usage lines, order `isMock` validation, invoice draft items, and v2 quote list/get/create/line-items. API failures use a stable `code` (`auth`, `not_found`, `rate_limited`, `validation`, `upstream`, `network`, `config`) and redacted messages.
+
 ### Fixed
 
+- **Sessions could not see granted Pax8 tools.** `tools/list` previously returned only `pax8_navigate` until a domain was chosen, and that choice lived in module state shared by every HTTP request. Remote clients that do not apply `tools/list_changed` (including Conduit) therefore saw none of the granted tools.
+- **Wrong Partner API paths and query names.** Provisioning details now call `/products/{id}/provision-details`. Product search uses `search` (the old `name` argument is mapped). Invoice date filters use `invoiceDateRangeStart` / `invoiceDateRangeEnd`. List calls send `page` and `size` (default 50, max 200). Subscription status `PendingAutomatic` is sent as `PendingAutomated`.
+- **Token request matches current partner docs.** Default token URL is `https://api.pax8.com/v1/token` with audience `https://api.pax8.com`. Override with `PAX8_TOKEN_URL` and `PAX8_AUDIENCE` for a legacy login host.
 - **MCP Registry publish rejected the server description** (422: `expected length <= 100`). Shortened the `server.json` description from 104 bytes to 92 so the `Publish to MCP Registry` release job passes validation. Same wording, no functional change.
 
 ### Added

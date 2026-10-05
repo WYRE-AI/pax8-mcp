@@ -1,36 +1,26 @@
 # Pax8 MCP Server
 
-Model Context Protocol (MCP) server for the [Pax8 Cloud Marketplace API](https://docs.pax8.com/). Enables Claude and other MCP-compatible clients to manage Pax8 companies, products, subscriptions, orders, and invoices.
+Model Context Protocol server for the [Pax8 Partner API](https://devx.pax8.com/). It covers companies, contacts, the product catalog (including partner buy rates), subscriptions, orders, invoices, and quotes.
 
-## Quick Start
+Use this server through **Conduit**. Do not also paste Pax8's hosted MCP (`https://mcp.pax8.com/v1/mcp`) into Claude Desktop, Cursor, or another client for the same tenant. Two Pax8 connections fight over discovery and credentials. Conduit holds the partner client id and secret and injects them per request. The hosted server wants a legacy MCP token or a separate OAuth 2.0 login.
 
-### Prerequisites
+## Quick start
 
-- Node.js >= 20
-- Pax8 API credentials (Client ID and Client Secret from the Pax8 partner portal)
-
-### Install and Build
+Node.js >= 20. Create API credentials in the Pax8 Integrations Hub (client id and client secret). Partner calls use audience `https://api.pax8.com` against `POST https://api.pax8.com/v1/token`.
 
 ```bash
 npm install
 npm run build
-```
-
-### Run (stdio mode)
-
-```bash
 PAX8_CLIENT_ID=your-client-id PAX8_CLIENT_SECRET=your-client-secret npm start
 ```
 
-### Run (HTTP mode)
+HTTP (what the container runs):
 
 ```bash
 MCP_TRANSPORT=http PAX8_CLIENT_ID=your-client-id PAX8_CLIENT_SECRET=your-client-secret npm start
 ```
 
-The server listens on `http://0.0.0.0:8080/mcp` by default.
-
-### Docker
+Listens on `http://0.0.0.0:8080/mcp`. Health is `GET /health`.
 
 ```bash
 docker build -t pax8-mcp .
@@ -41,77 +31,135 @@ docker run -p 8080:8080 \
   pax8-mcp
 ```
 
-## Environment Variables
+The published image is `ghcr.io/wyre-ai/pax8-mcp`.
+
+## Environment
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `PAX8_CLIENT_ID` | Yes (env mode) | — | Pax8 OAuth2 client ID |
-| `PAX8_CLIENT_SECRET` | Yes (env mode) | — | Pax8 OAuth2 client secret |
-| `MCP_TRANSPORT` | No | `stdio` | Transport type: `stdio` or `http` |
-| `MCP_HTTP_PORT` | No | `8080` | HTTP server port |
-| `MCP_HTTP_HOST` | No | `0.0.0.0` | HTTP server bind address |
-| `AUTH_MODE` | No | `env` | Auth mode: `env` or `gateway` |
+| `PAX8_CLIENT_ID` | Yes in env mode | — | OAuth2 client id |
+| `PAX8_CLIENT_SECRET` | Yes in env mode | — | OAuth2 client secret |
+| `PAX8_TOKEN_URL` | No | `https://api.pax8.com/v1/token` | Token endpoint. Set `https://login.pax8.com/oauth/token` only for a legacy tenant |
+| `PAX8_AUDIENCE` | No | `https://api.pax8.com` | Partner audience. `api://p8p.client` is the legacy audience |
+| `MCP_TRANSPORT` | No | `stdio` | `stdio` or `http` |
+| `MCP_HTTP_PORT` | No | `8080` | HTTP port |
+| `MCP_HTTP_HOST` | No | `0.0.0.0` | Bind address |
+| `AUTH_MODE` | No | `env` | `env` or `gateway` |
+| `CONDUIT_S2S_SECRET` | No | empty | When set, `POST /mcp` requires `X-Gateway-S2S`. Empty means enforcement is off |
 
-## Gateway Mode
+Gateway mode (`AUTH_MODE=gateway`) reads credentials from each request instead of the environment:
 
-When `AUTH_MODE=gateway`, credentials are passed per-request via HTTP headers instead of environment variables:
+- `X-Pax8-Client-ID`
+- `X-Pax8-Client-Secret`
 
-- `X-Pax8-Client-ID` — OAuth2 client ID
-- `X-Pax8-Client-Secret` — OAuth2 client secret
+Credentials stay on that request (AsyncLocalStorage). They are not written to `process.env` and are not logged.
 
-This allows a gateway/proxy to manage multi-tenant credentials.
+When `CONDUIT_S2S_SECRET` is set, `/mcp` rejects requests whose `X-Gateway-S2S` header was not signed with this container's secret. `/health` stays open and reports `s2sEnforced` as true or false, never the secret. This matches the other WYRE sidecars: enforcement is dark until Conduit provisions the per-vendor subkey.
 
-## Interactive Subscription Card (MCP Apps)
+## Conduit grant names
 
-- `pax8_subscriptions_get` renders as an interactive, read-only card in MCP
-  Apps hosts (Claude Desktop/web) with the product and company resolved to
-  display names; plain-JSON behavior is unchanged in other hosts. The card is
-  neutral by default and brandable via `window.__BRAND__` injection or
-  `MCP_BRAND_*` env vars (`MCP_BRAND_NAME`, `MCP_BRAND_LOGO_URL`,
-  `MCP_BRAND_PRIMARY_COLOR`, `MCP_BRAND_ACCENT_COLOR`, `MCP_BRAND_BG`,
-  `MCP_BRAND_TEXT`) — no rebuild needed.
+Conduit currently advertises seven hyphenated tools. This server lists those names and the canonical `pax8_*` tools together, so a grant intersection is not empty. Calling either name runs the same handler.
 
-## Available Tools
+| Conduit grant | Canonical tool |
+|---|---|
+| `pax8-list-companies` | `pax8_companies_list` |
+| `pax8-list-products` | `pax8_products_list` |
+| `pax8-lookup-product` | `pax8_products_lookup` |
+| `pax8-get-product-by-uuid` | `pax8_products_get` |
+| `pax8-list-subscriptions` | `pax8_subscriptions_list` |
+| `pax8-list-orders` | `pax8_orders_list` |
+| `pax8-list-invoices` | `pax8_invoices_list` |
 
-Tools are organized into domains. Use `pax8_navigate` to select a domain, then use the domain-specific tools.
+`pax8_navigate` only describes a domain. It does not hide the rest of the catalog. `pax8_back` is a no-op kept so older prompts do not fail.
 
-### Navigation
+If a Conduit session still cannot see Pax8 tools after this image is deployed, the vendor record is probably still pointed at `https://mcp.pax8.com/v1/mcp`. See [docs/CONDUIT-HANDOFF.md](docs/CONDUIT-HANDOFF.md).
 
-- `pax8_navigate` — Select a domain (companies, products, subscriptions, orders, invoices)
-- `pax8_back` — Return to domain selection
+## Tools
+
+Page arguments are `page` (0-based) and `size` (default 50, maximum 200), except quotes, which use `limit`. Failures come back as JSON `{ "error": { "code", "message", "status?" } }` with `isError: true`. Codes: `auth`, `not_found`, `rate_limited`, `validation`, `upstream`, `network`, `config`.
 
 ### Companies
 
-- `pax8_companies_list` — List companies with optional name filter
-- `pax8_companies_get` — Get company by ID
-- `pax8_companies_create` — Create a new company
-- `pax8_companies_contacts_list` — List contacts for a company
+- `pax8_companies_list` — status, city, country, state, postal code, billing flags. `name` scans pages because the API has no name query.
+- `pax8_companies_get`
+- `pax8_companies_create` — pass primary Admin, Billing, and Technical contacts to create the company Active
+- `pax8_companies_update`
+- `pax8_companies_contacts_list`
+- `pax8_companies_contacts_get`
+- `pax8_companies_contacts_create`
 
 ### Products
 
-- `pax8_products_list` — List products with optional vendor/name filter
-- `pax8_products_get` — Get product by ID
-- `pax8_products_pricing` — Get pricing for a product
-- `pax8_products_provisioning` — Get provisioning details for a product
+- `pax8_products_list` — `search` matches name, vendor, SKU, and id. `name` is an alias of `search`.
+- `pax8_products_lookup` — search is required
+- `pax8_products_get`
+- `pax8_products_pricing` — optional `companyId`; adds `buyRates`
+- `pax8_products_buy_rates` — company-specific partner cost, suggested retail, and margin. Pass `quantity` to mark the matching band
+- `pax8_products_provisioning` — `GET /products/{id}/provision-details`
+- `pax8_products_dependencies` — commitment term to send on an order when `requiresCommitment` is true
 
 ### Subscriptions
 
-- `pax8_subscriptions_list` — List subscriptions with filters
-- `pax8_subscriptions_get` — Get subscription by ID
-- `pax8_subscriptions_update` — Update subscription quantity or billing term
-- `pax8_subscriptions_usage` — Get usage summary
+- `pax8_subscriptions_list` — company, product, status, billing term
+- `pax8_subscriptions_get` — also renders the MCP Apps subscription card where the host supports it
+- `pax8_subscriptions_update` — quantity, billing term, price, or start date
+- `pax8_subscriptions_history` — lineage, newest first
+- `pax8_subscriptions_cancel` — requires `confirm: true`
+- `pax8_subscriptions_usage` — usage summaries
+- `pax8_subscriptions_usage_lines` — one summary, one calendar day (`usageDate`)
 
 ### Orders
 
-- `pax8_orders_list` — List orders with optional company filter
-- `pax8_orders_get` — Get order by ID
-- `pax8_orders_create` — Create a new order with line items
+- `pax8_orders_list` — optional `companyId`. Pax8 does not return future-dated orders here.
+- `pax8_orders_get`
+- `pax8_orders_create` — set `isMock: true` to validate without placing the order. Provisioning details may be `{key, values[]}` or a plain object.
 
 ### Invoices
 
-- `pax8_invoices_list` — List invoices with date range and status filters
-- `pax8_invoices_get` — Get invoice by ID
-- `pax8_invoices_items` — Get line items for an invoice
+- `pax8_invoices_list` — company, status, `invoiceDate`, `invoiceDateRangeStart` / `invoiceDateRangeEnd` (`invoiceDateStart` / `invoiceDateEnd` still work), due date, total, balance, carried balance
+- `pax8_invoices_get`
+- `pax8_invoices_items`
+- `pax8_invoices_draft_items` — snapshot of the upcoming invoice (`monthOffset`), not the final bill, and not usage billed in arrears
+
+### Quotes (API v2)
+
+- `pax8_quotes_list`
+- `pax8_quotes_get`
+- `pax8_quotes_create` — draft only; does not email the customer
+- `pax8_quotes_add_line_items` — does not send the quote
+
+## Compared with Pax8's hosted MCP
+
+Pax8 documents the hosted server at [devx.pax8.com/docs/mcp-server](https://devx.pax8.com/docs/mcp-server). It is a remote endpoint at `https://mcp.pax8.com/v1/mcp`. Clients authenticate with a legacy MCP token from the Integrations Hub or with OAuth 2.0. The public page lists categories only: companies and contacts, invoices, orders, products, quoting, and subscriptions. It does not publish tool schemas. The full list lives in the Integrations Hub.
+
+| | Hosted `mcp.pax8.com` | This server |
+|---|---|---|
+| Who holds credentials | The AI client's config (legacy token or OAuth) | Conduit, injected per request. Local stdio can use env vars |
+| Discovery | Whatever the hosted server returns for that token | Full catalog on the first `tools/list`, including the seven Conduit grant names |
+| Catalog search | Not specified publicly | `search` on name, vendor, SKU, and id |
+| Buy rate / margin | Pricing is a category, not a documented margin view | `pax8_products_buy_rates` returns partner cost, suggested retail, and margin for a company |
+| Orders | Listed as a category | Create, get, list, and `isMock` validation |
+| Subscription changes | Listed as a category | Update, history, cancel (explicit confirm), usage summaries, and per-day usage lines |
+| Invoices | Listed as a category | List with the real date-range fields, line items, and draft items |
+| Quotes | Listed as a category | List, get, create a draft, add line items |
+| Errors | Not documented | Stable `code` plus HTTP status. Bodies are redacted |
+| Multi-tenant | One connection per client config | Gateway headers, isolated per request |
+| Gateway auth | None | `X-Gateway-S2S` when `CONDUIT_S2S_SECRET` is set |
+
+## Interactive subscription card
+
+`pax8_subscriptions_get` renders a read-only card in MCP Apps hosts. Other hosts still get JSON. The card is neutral unless `MCP_BRAND_NAME`, `MCP_BRAND_LOGO_URL`, `MCP_BRAND_PRIMARY_COLOR`, `MCP_BRAND_ACCENT_COLOR`, `MCP_BRAND_BG`, or `MCP_BRAND_TEXT` is set.
+
+## Development
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
+
+Fleet notes: [docs/FLEET-AUDIT.md](docs/FLEET-AUDIT.md).
 
 ## License
 

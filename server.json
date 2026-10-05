@@ -1,54 +1,66 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.wyre-technology/pax8-mcp",
+  "name": "io.github.WYRE-AI/pax8-mcp",
   "title": "Pax8",
-  "description": "Pax8 Cloud Marketplace MCP server: companies, products, subscriptions, orders, and invoices.",
+  "description": "Pax8 partner MCP: companies, products, subscriptions, orders, invoices, quotes.",
   "repository": {
-    "url": "https://github.com/wyre-technology/pax8-mcp",
+    "url": "https://github.com/WYRE-AI/pax8-mcp",
     "source": "github"
   },
   "version": "0.0.0",
-  "websiteUrl": "https://github.com/wyre-technology/pax8-mcp",
+  "websiteUrl": "https://github.com/WYRE-AI/pax8-mcp",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/wyre-technology/pax8-mcp:0.0.0",
+      "identifier": "ghcr.io/wyre-ai/pax8-mcp:0.0.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "PAX8_CLIENT_ID",
-          "description": "Pax8 OAuth2 client ID (from the Pax8 partner portal)",
+          "description": "Pax8 OAuth2 client ID from the partner Integrations Hub",
           "isRequired": true,
           "format": "string"
         },
         {
           "name": "PAX8_CLIENT_SECRET",
-          "description": "Pax8 OAuth2 client secret (from the Pax8 partner portal)",
+          "description": "Pax8 OAuth2 client secret from the partner Integrations Hub",
           "isRequired": true,
           "isSecret": true,
           "format": "string"
         },
         {
           "name": "MCP_TRANSPORT",
-          "description": "Transport mode for the server. Set to 'stdio' for local CLI use; the image defaults to 'http' for gateway hosting.",
+          "description": "Transport mode. Set to stdio for local CLI use; the image defaults to http for gateway hosting.",
           "isRequired": false,
           "default": "stdio",
           "format": "string"
         },
         {
           "name": "AUTH_MODE",
-          "description": "Credential source: 'env' reads vars locally, 'gateway' expects per-request header injection from the WYRE MCP Gateway.",
+          "description": "Credential source: env reads PAX8_* vars, gateway expects per-request X-Pax8-Client-ID and X-Pax8-Client-Secret headers.",
           "isRequired": false,
           "default": "env",
           "format": "string"
         },
         {
-          "name": "LOG_LEVEL",
-          "description": "Log verbosity: debug, info, warn, error",
+          "name": "CONDUIT_S2S_SECRET",
+          "description": "When set, /mcp requires a valid X-Gateway-S2S header. Empty disables enforcement.",
           "isRequired": false,
-          "default": "info",
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "PAX8_TOKEN_URL",
+          "description": "Override the token endpoint. Default is https://api.pax8.com/v1/token.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "PAX8_AUDIENCE",
+          "description": "OAuth audience. Default is https://api.pax8.com for partner endpoints.",
+          "isRequired": false,
           "format": "string"
         }
       ]
