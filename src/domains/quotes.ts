@@ -62,23 +62,31 @@ export const quoteTools: Tool[] = [
   {
     name: "pax8_quotes_create",
     description:
-      "Create a draft quote for a company (POST /v2/quotes). clientId is the Pax8 company UUID. This does not send the quote.",
+      "Create a draft quote for a company (POST /v2/quotes). clientId is the Pax8 company UUID. This does not send the quote. Requires confirm=true.",
     inputSchema: {
       type: "object",
       properties: {
         clientId: { type: "string", description: "Pax8 company UUID" },
+        confirm: {
+          type: "boolean",
+          description: "Must be true. Refuses to create otherwise.",
+        },
       },
-      required: ["clientId"],
+      required: ["clientId", "confirm"],
     },
   },
   {
     name: "pax8_quotes_add_line_items",
     description:
-      "Add line items to a quote (POST /v2/quotes/{quoteId}/line-items, max 30). Standard items need productId, quantity, price, billingTerm, effectiveDate, and type=Standard. Pull price from pax8_products_buy_rates. This does not send the quote.",
+      "Add line items to a quote (POST /v2/quotes/{quoteId}/line-items, max 30). Standard items need productId, quantity, price, billingTerm, effectiveDate, and type=Standard. Pull price from pax8_products_buy_rates. This does not send the quote. Requires confirm=true.",
     inputSchema: {
       type: "object",
       properties: {
         quoteId: { type: "string" },
+        confirm: {
+          type: "boolean",
+          description: "Must be true. Refuses to add otherwise.",
+        },
         lineItems: {
           type: "array",
           items: {
@@ -101,10 +109,19 @@ export const quoteTools: Tool[] = [
           },
         },
       },
-      required: ["quoteId", "lineItems"],
+      required: ["quoteId", "confirm", "lineItems"],
     },
   },
 ];
+
+function refuse(message: string): { content: { type: "text"; text: string }[]; isError: true } {
+  return {
+    content: [
+      { type: "text", text: JSON.stringify({ error: { code: "validation", message } }) },
+    ],
+    isError: true,
+  };
+}
 
 export async function handleQuoteTool(
   name: string,
@@ -142,15 +159,26 @@ export async function handleQuoteTool(
     }
 
     case "pax8_quotes_create": {
-      const { clientId } = args as { clientId: string };
+      const { clientId, confirm } = args as { clientId: string; confirm?: boolean };
+      if (confirm !== true) {
+        return refuse(
+          "Refusing to create. Pass confirm=true after the user explicitly asked to create this quote."
+        );
+      }
       return json(await client.post("quotes", { clientId }, undefined, "v2"));
     }
 
     case "pax8_quotes_add_line_items": {
-      const { quoteId, lineItems } = args as {
+      const { quoteId, confirm, lineItems } = args as {
         quoteId: string;
+        confirm?: boolean;
         lineItems: Array<Record<string, unknown>>;
       };
+      if (confirm !== true) {
+        return refuse(
+          "Refusing to add line items. Pass confirm=true after the user explicitly asked to add these items."
+        );
+      }
       const body = lineItems.map((item) => ({
         ...item,
         type: item.type ?? "Standard",
