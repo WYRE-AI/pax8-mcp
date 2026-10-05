@@ -20,10 +20,12 @@ describe("pax8_products_list", () => {
   it("sends no params when none are given", async () => {
     mockGet.mockResolvedValue({ content: [] });
     await handleProductTool("pax8_products_list", {});
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("products", {});
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("products", { page: "0", size: "50" });
   });
 
-  it("stringifies page/size and forwards vendorName/name/sort filters", async () => {
+  it("stringifies page/size, normalizes name to the search param, and forwards vendorName/sort filters", async () => {
+    // `name` is an accepted alias for `search` (see the `search || nameFilter`
+    // fallback in handleProductTool) -- the outbound param is always `search`.
     mockGet.mockResolvedValue({ content: [] });
     await handleProductTool("pax8_products_list", {
       page: 0,
@@ -36,7 +38,7 @@ describe("pax8_products_list", () => {
       page: "0",
       size: "200",
       vendorName: "Microsoft",
-      name: "365",
+      search: "365",
       sort: "vendorName,desc",
     });
   });
@@ -54,16 +56,18 @@ describe("pax8_products_pricing", () => {
   it("GETs the product's pricing sub-path", async () => {
     mockGet.mockResolvedValue({ tiers: [] });
     const result = await handleProductTool("pax8_products_pricing", { productId: "p1" });
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("products/p1/pricing");
-    expect(JSON.parse(result.content[0].text)).toEqual({ tiers: [] });
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("products/p1/pricing", {});
+    // withBuyRates always attaches a buyRates array (empty when the raw
+    // payload has no `content` array to derive bands from).
+    expect(JSON.parse(result.content[0].text)).toEqual({ tiers: [], buyRates: [] });
   });
 });
 
 describe("pax8_products_provisioning", () => {
-  it("GETs the product's provisioning-details sub-path", async () => {
+  it("GETs the product's provision-details sub-path", async () => {
     mockGet.mockResolvedValue({ fields: [] });
     await handleProductTool("pax8_products_provisioning", { productId: "p1" });
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("products/p1/provisioning-details");
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("products/p1/provision-details");
   });
 });
 

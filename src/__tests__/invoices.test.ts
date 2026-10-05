@@ -20,10 +20,10 @@ describe("pax8_invoices_list", () => {
   it("sends no params when none are given", async () => {
     mockGet.mockResolvedValue({ content: [] });
     await handleInvoiceTool("pax8_invoices_list", {});
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("invoices", {});
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("invoices", { page: "0", size: "50" });
   });
 
-  it("stringifies page/size and forwards every filter field", async () => {
+  it("stringifies page/size, normalizes the invoiceDateStart/End aliases to invoiceDateRangeStart/End, and forwards every other filter field", async () => {
     mockGet.mockResolvedValue({ content: [] });
     await handleInvoiceTool("pax8_invoices_list", {
       page: 3,
@@ -38,8 +38,8 @@ describe("pax8_invoices_list", () => {
       page: "3",
       size: "100",
       companyId: "c1",
-      invoiceDateStart: "2026-01-01",
-      invoiceDateEnd: "2026-12-31",
+      invoiceDateRangeStart: "2026-01-01",
+      invoiceDateRangeEnd: "2026-12-31",
       status: "Unpaid",
       sort: "invoiceDate,desc",
     });
@@ -64,10 +64,13 @@ describe("pax8_invoices_items", () => {
     });
   });
 
-  it("sends no params when page/size are omitted", async () => {
+  it("defaults to page=0/size=50 when page/size are omitted", async () => {
     mockGet.mockResolvedValue({ content: [] });
     await handleInvoiceTool("pax8_invoices_items", { invoiceId: "inv1" });
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("invoices/inv1/items", {});
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("invoices/inv1/items", {
+      page: "0",
+      size: "50",
+    });
   });
 });
 

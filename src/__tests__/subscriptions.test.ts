@@ -28,7 +28,7 @@ describe("pax8_subscriptions_list", () => {
   it("sends no params when none are given", async () => {
     mockGet.mockResolvedValue({ content: [] });
     await handleSubscriptionTool("pax8_subscriptions_list", {});
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions", {});
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions", { page: "0", size: "50" });
   });
 
   it("stringifies page/size and forwards companyId/productId/status/sort", async () => {
@@ -116,10 +116,13 @@ describe("pax8_subscriptions_update", () => {
 });
 
 describe("pax8_subscriptions_usage", () => {
-  it("GETs the subscription's usage-summaries sub-path", async () => {
+  it("GETs the subscription's usage-summaries sub-path with default page/size", async () => {
     mockGet.mockResolvedValue({ usage: [] });
     await handleSubscriptionTool("pax8_subscriptions_usage", { subscriptionId: "s1" });
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions/s1/usage-summaries");
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions/s1/usage-summaries", {
+      page: "0",
+      size: "50",
+    });
   });
 });
 
