@@ -50,7 +50,7 @@ export const orderTools: Tool[] = [
   {
     name: "pax8_orders_create",
     description:
-      "Create an order. Set isMock=true to run Pax8 validation without writing the order. Each line item needs productId, quantity, billingTerm, and lineItemNumber (assigned from the array index when omitted). When the product requiresCommitment, pass commitmentTermId from pax8_products_dependencies. provisioningDetails is an array of {key, values}; a plain object is converted.",
+      "Create an order. Commits real billing unless isMock=true. Requires confirm=true to actually persist the order (not required when isMock=true, since that only validates). Set isMock=true to run Pax8 validation without writing the order. Each line item needs productId, quantity, billingTerm, and lineItemNumber (assigned from the array index when omitted). When the product requiresCommitment, pass commitmentTermId from pax8_products_dependencies. provisioningDetails is an array of {key, values}; a plain object is converted.",
     inputSchema: {
       type: "object",
       properties: {
@@ -62,6 +62,11 @@ export const orderTools: Tool[] = [
           type: "boolean",
           description:
             "When true, Pax8 validates the order and does not persist it (isMock query).",
+        },
+        confirm: {
+          type: "boolean",
+          description:
+            "Must be true to persist the order. Not required when isMock=true. Refuses to create otherwise.",
         },
         lineItems: {
           type: "array",
@@ -131,9 +136,10 @@ export async function handleOrderTool(
     }
 
     case "pax8_orders_create": {
-      const { companyId, lineItems, isMock } = args as {
+      const { companyId, lineItems, isMock, confirm } = args as {
         companyId: string;
         isMock?: boolean;
+        confirm?: boolean;
         lineItems: Array<{
           productId: string;
           quantity: number;
@@ -146,6 +152,24 @@ export async function handleOrderTool(
           provisioningDetails?: unknown;
         }>;
       };
+
+      if (isMock !== true && confirm !== true) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                error: {
+                  code: "validation",
+                  message:
+                    "Refusing to create. This commits real billing. Pass confirm=true after the user explicitly asked to place this order, or isMock=true to validate only.",
+                },
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
 
       const body = {
         companyId,

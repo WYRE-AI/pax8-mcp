@@ -11,12 +11,14 @@ vi.mock("../utils/client.js", () => ({ getClient: vi.fn() }));
 
 const mockGet = vi.fn();
 const mockPost = vi.fn();
+const mockPatch = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getClient).mockReturnValue({
     get: mockGet,
     post: mockPost,
+    patch: mockPatch,
   } as unknown as ReturnType<typeof getClient>);
 });
 
@@ -64,6 +66,7 @@ describe("pax8_companies_create", () => {
   it("nests the address fields and omits optional fields when absent", async () => {
     mockPost.mockResolvedValue({ id: "new-1" });
     await handleCompanyTool("pax8_companies_create", {
+      confirm: true,
       name: "Acme Corp",
       street: "1 Main St",
       city: "Anytown",
@@ -86,6 +89,7 @@ describe("pax8_companies_create", () => {
   it("includes phone/website/billOnBehalfOfEnabled when provided", async () => {
     mockPost.mockResolvedValue({ id: "new-2" });
     await handleCompanyTool("pax8_companies_create", {
+      confirm: true,
       name: "Acme Corp",
       street: "1 Main St",
       city: "Anytown",
@@ -114,6 +118,7 @@ describe("pax8_companies_create", () => {
   it("includes billOnBehalfOfEnabled: false (not just truthy values)", async () => {
     mockPost.mockResolvedValue({ id: "new-3" });
     await handleCompanyTool("pax8_companies_create", {
+      confirm: true,
       name: "Acme Corp",
       street: "1 Main St",
       city: "Anytown",
@@ -124,6 +129,30 @@ describe("pax8_companies_create", () => {
     });
     const body = mockPost.mock.calls[0][1] as Record<string, unknown>;
     expect(body.billOnBehalfOfEnabled).toBe(false);
+  });
+
+  it("refuses without confirm=true and never calls the client", async () => {
+    const result = await handleCompanyTool("pax8_companies_create", {
+      name: "Acme Corp",
+      street: "1 Main St",
+      city: "Anytown",
+      stateOrProvince: "CA",
+      postalCode: "90210",
+      country: "US",
+    });
+    expect(result.isError).toBe(true);
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+});
+
+describe("pax8_companies_update confirm guard", () => {
+  it("refuses without confirm=true and never calls the client", async () => {
+    const result = await handleCompanyTool("pax8_companies_update", {
+      companyId: "c1",
+      name: "New Name",
+    });
+    expect(result.isError).toBe(true);
+    expect(mockPatch).not.toHaveBeenCalled();
   });
 });
 

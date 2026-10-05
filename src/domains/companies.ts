@@ -61,10 +61,14 @@ export const companyTools: Tool[] = [
   {
     name: "pax8_companies_create",
     description:
-      "Create a company. A company stays Inactive until it has a primary Admin, Billing, and Technical contact. Pass `contacts` to create it Active in one call. Pax8 also expects phone, website, and the three billing flags.",
+      "Create a company. A company stays Inactive until it has a primary Admin, Billing, and Technical contact. Pass `contacts` to create it Active in one call. Pax8 also expects phone, website, and the three billing flags. Requires confirm=true.",
     inputSchema: {
       type: "object",
       properties: {
+        confirm: {
+          type: "boolean",
+          description: "Must be true. Refuses to create otherwise.",
+        },
         name: { type: "string" },
         street: { type: "string" },
         street2: { type: "string" },
@@ -105,17 +109,21 @@ export const companyTools: Tool[] = [
           },
         },
       },
-      required: ["name", "street", "city", "stateOrProvince", "postalCode", "country"],
+      required: ["name", "street", "city", "stateOrProvince", "postalCode", "country", "confirm"],
     },
   },
   {
     name: "pax8_companies_update",
     description:
-      "Patch an existing company. Send only the fields that should change.",
+      "Patch an existing company. Send only the fields that should change. Requires confirm=true.",
     inputSchema: {
       type: "object",
       properties: {
         companyId: { type: "string" },
+        confirm: {
+          type: "boolean",
+          description: "Must be true. Refuses to update otherwise.",
+        },
         name: { type: "string" },
         street: { type: "string" },
         street2: { type: "string" },
@@ -130,7 +138,7 @@ export const companyTools: Tool[] = [
         selfServiceAllowed: { type: "boolean" },
         orderApprovalRequired: { type: "boolean" },
       },
-      required: ["companyId"],
+      required: ["companyId", "confirm"],
     },
   },
   {
@@ -270,12 +278,23 @@ export async function handleCompanyTool(
     }
 
     case "pax8_companies_create": {
+      const { confirm } = args as { confirm?: boolean };
+      if (confirm !== true) {
+        return refuse(
+          "Refusing to create. Pass confirm=true after the user explicitly asked to create this company."
+        );
+      }
       const body = companyWriteBody(args);
       return json(await client.post("companies", body));
     }
 
     case "pax8_companies_update": {
-      const { companyId, ...rest } = args as { companyId: string };
+      const { companyId, confirm, ...rest } = args as { companyId: string; confirm?: boolean };
+      if (confirm !== true) {
+        return refuse(
+          "Refusing to update. Pass confirm=true after the user explicitly asked to change this company."
+        );
+      }
       return json(await client.patch(`companies/${companyId}`, companyWriteBody(rest)));
     }
 
@@ -347,4 +366,13 @@ function companyWriteBody(args: Record<string, unknown>): Record<string, unknown
 
 function json(data: unknown): { content: { type: "text"; text: string }[] } {
   return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+}
+
+function refuse(message: string): { content: { type: "text"; text: string }[]; isError: true } {
+  return {
+    content: [
+      { type: "text", text: JSON.stringify({ error: { code: "validation", message } }) },
+    ],
+    isError: true,
+  };
 }

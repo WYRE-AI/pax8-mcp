@@ -53,6 +53,7 @@ describe("pax8_orders_create", () => {
     mockPost.mockResolvedValue({ id: "o-new" });
     await handleOrderTool("pax8_orders_create", {
       companyId: "c1",
+      confirm: true,
       lineItems: [{ productId: "p1", quantity: 5, billingTerm: "Monthly" }],
     });
     expect(mockPost).toHaveBeenCalledExactlyOnceWith(
@@ -69,6 +70,7 @@ describe("pax8_orders_create", () => {
     mockPost.mockResolvedValue({ id: "o-new-2" });
     await handleOrderTool("pax8_orders_create", {
       companyId: "c1",
+      confirm: true,
       lineItems: [
         { productId: "p1", quantity: 1, billingTerm: "Annual", provisioningDetails: { seats: 1 } },
         { productId: "p2", quantity: 2, billingTerm: "Monthly" },
