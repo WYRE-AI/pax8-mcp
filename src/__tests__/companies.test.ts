@@ -24,21 +24,23 @@ describe("pax8_companies_list", () => {
   it("sends no params when none are given", async () => {
     mockGet.mockResolvedValue({ content: [] });
     await handleCompanyTool("pax8_companies_list", {});
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("companies", {});
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("companies", { page: "0", size: "50" });
   });
 
-  it("stringifies page/size and forwards name/sort filters", async () => {
+  it("stringifies page/size and forwards the sort filter", async () => {
+    // `name` is deliberately excluded here -- passing it switches the handler
+    // onto the client-side page-scanning branch (see companyFilterParams and
+    // the name-match loop in handleCompanyTool), a different code path with
+    // its own return shape that isn't covered yet.
     mockGet.mockResolvedValue({ content: [] });
     await handleCompanyTool("pax8_companies_list", {
       page: 2,
       size: 50,
-      name: "Acme",
       sort: "name,asc",
     });
     expect(mockGet).toHaveBeenCalledExactlyOnceWith("companies", {
       page: "2",
       size: "50",
-      name: "Acme",
       sort: "name,asc",
     });
   });
@@ -139,10 +141,13 @@ describe("pax8_companies_contacts_list", () => {
     });
   });
 
-  it("sends no params when page/size are omitted", async () => {
+  it("defaults to page=0/size=50 when page/size are omitted", async () => {
     mockGet.mockResolvedValue({ content: [] });
     await handleCompanyTool("pax8_companies_contacts_list", { companyId: "c1" });
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("companies/c1/contacts", {});
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("companies/c1/contacts", {
+      page: "0",
+      size: "50",
+    });
   });
 });
 

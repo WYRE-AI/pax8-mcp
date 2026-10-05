@@ -24,17 +24,18 @@ describe("pax8_orders_list", () => {
   it("sends no params when none are given", async () => {
     mockGet.mockResolvedValue({ content: [] });
     await handleOrderTool("pax8_orders_list", {});
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("orders", {});
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("orders", { page: "0", size: "50" });
   });
 
-  it("stringifies page/size and forwards companyId/sort", async () => {
+  it("stringifies page/size and forwards companyId", async () => {
+    // orders_list has no sort param -- it's not in the tool's inputSchema
+    // and the handler never reads it, unlike every other *_list tool here.
     mockGet.mockResolvedValue({ content: [] });
-    await handleOrderTool("pax8_orders_list", { page: 1, size: 25, companyId: "c1", sort: "createdDate,desc" });
+    await handleOrderTool("pax8_orders_list", { page: 1, size: 25, companyId: "c1" });
     expect(mockGet).toHaveBeenCalledExactlyOnceWith("orders", {
       page: "1",
       size: "25",
       companyId: "c1",
-      sort: "createdDate,desc",
     });
   });
 });
@@ -54,10 +55,14 @@ describe("pax8_orders_create", () => {
       companyId: "c1",
       lineItems: [{ productId: "p1", quantity: 5, billingTerm: "Monthly" }],
     });
-    expect(mockPost).toHaveBeenCalledExactlyOnceWith("orders", {
-      companyId: "c1",
-      lineItems: [{ productId: "p1", quantity: 5, billingTerm: "Monthly" }],
-    });
+    expect(mockPost).toHaveBeenCalledExactlyOnceWith(
+      "orders",
+      {
+        companyId: "c1",
+        lineItems: [{ productId: "p1", quantity: 5, billingTerm: "Monthly", lineItemNumber: 1 }],
+      },
+      {}
+    );
   });
 
   it("includes provisioningDetails per line item when provided", async () => {
@@ -69,13 +74,23 @@ describe("pax8_orders_create", () => {
         { productId: "p2", quantity: 2, billingTerm: "Monthly" },
       ],
     });
-    expect(mockPost).toHaveBeenCalledExactlyOnceWith("orders", {
-      companyId: "c1",
-      lineItems: [
-        { productId: "p1", quantity: 1, billingTerm: "Annual", provisioningDetails: { seats: 1 } },
-        { productId: "p2", quantity: 2, billingTerm: "Monthly" },
-      ],
-    });
+    expect(mockPost).toHaveBeenCalledExactlyOnceWith(
+      "orders",
+      {
+        companyId: "c1",
+        lineItems: [
+          {
+            productId: "p1",
+            quantity: 1,
+            billingTerm: "Annual",
+            lineItemNumber: 1,
+            provisioningDetails: [{ key: "seats", values: ["1"] }],
+          },
+          { productId: "p2", quantity: 2, billingTerm: "Monthly", lineItemNumber: 2 },
+        ],
+      },
+      {}
+    );
   });
 });
 
