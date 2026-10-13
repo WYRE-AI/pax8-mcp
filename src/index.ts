@@ -9,8 +9,15 @@
  * Supports stdio and stateless HTTP (Streamable HTTP).
  * Auth: PAX8_CLIENT_ID / PAX8_CLIENT_SECRET, or per-request
  *       X-Pax8-Client-ID / X-Pax8-Client-Secret when AUTH_MODE=gateway.
- * Conduit S2S: when CONDUIT_S2S_SECRET is set, /mcp requires X-Gateway-S2S.
- *              Empty secret leaves enforcement off (dark-by-default).
+ *       Gateway mode never falls back to PAX8_* env credentials.
+ *
+ * HTTP transport refuses to start unless CONDUIT_S2S_SECRET is a real secret.
+ * Known placeholders are refused even when MCP_ALLOW_INSECURE_DEV=1.
+ * That flag is a local-only escape hatch: it logs a warning, skips
+ * X-Gateway-S2S, and listens on 127.0.0.1 only.
+ * A configured secret honors MCP_HTTP_HOST. Unset defaults to 127.0.0.1.
+ * /health stays unauthenticated and does not read credentials.
+ * stdio does not use S2S auth.
  */
 
 import { createServer, IncomingMessage, ServerResponse, type Server as HttpServer } from "node:http";
@@ -37,9 +44,98 @@ import { runWithCredentials } from "./utils/client.js";
 type TransportType = "stdio" | "http";
 type AuthMode = "env" | "gateway";
 
-const S2S_SECRET = process.env.CONDUIT_S2S_SECRET || "";
+/**
+ * Public example values. A copied placeholder must not verify as a real
+ * secret, and MCP_ALLOW_INSECURE_DEV does not bypass this list.
+ */
+const KNOWN_PLACEHOLDER_SECRETS = new Set([
+  "replace-with-a-real-secret",
+  "your-s2s-secret",
+  "your-secret",
+  "changeme",
+  "change-me",
+  "placeholder",
+  "secret",
+  "example",
+  "replace-me",
+  "s2s-secret",
+]);
+
+const LOOPBACK_HOST = "127.0.0.1";
+
+const MISSING_S2S_SECRET_ERROR =
+  "Refusing to start HTTP transport: CONDUIT_S2S_SECRET is empty. " +
+  "An empty secret would accept unauthenticated /mcp requests (CWE-306). " +
+  "Set CONDUIT_S2S_SECRET to the gateway-provisioned service-to-service secret, " +
+  "or set MCP_ALLOW_INSECURE_DEV=1 to bypass this check for local development only.";
+
+const PLACEHOLDER_S2S_SECRET_ERROR =
+  "Refusing to start HTTP transport: CONDUIT_S2S_SECRET is a known placeholder. " +
+  "Generate a secret with `openssl rand -hex 32` and set CONDUIT_S2S_SECRET to that value.";
+
+const INSECURE_DEV_WARNING =
+  "SECURITY WARNING: CONDUIT_S2S_SECRET is empty and MCP_ALLOW_INSECURE_DEV=1. " +
+  "HTTP /mcp is starting WITHOUT service-to-service authentication and listens on 127.0.0.1 only. " +
+  "Do not use MCP_ALLOW_INSECURE_DEV outside local development.";
 
 let httpServer: HttpServer | undefined;
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/** Hosts that are already loopback. The insecure-dev bypass still binds 127.0.0.1. */
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[(.+)\]$/, "$1");
+  if (normalized === "localhost" || normalized === "::1" || normalized === "127.0.0.1") {
+    return true;
+  }
+  const bare = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
+  const parts = bare.split(".");
+  if (parts.length !== 4) return false;
+  if (parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return false;
+  return parts[0] === "127";
+}
+
+/**
+ * Secret for X-Gateway-S2S on /mcp. Read at HTTP startup, not module load.
+ * Empty fails closed unless MCP_ALLOW_INSECURE_DEV=1. A known placeholder
+ * always fails closed. The secret value is never written to logs.
+ */
+function resolveHttpS2sSecret(): string {
+  const secret = (process.env.CONDUIT_S2S_SECRET ?? "").trim();
+  if (KNOWN_PLACEHOLDER_SECRETS.has(secret.toLowerCase())) {
+    console.error(PLACEHOLDER_S2S_SECRET_ERROR);
+    process.exit(1);
+  }
+  if (secret) return secret;
+
+  if (process.env.MCP_ALLOW_INSECURE_DEV === "1") {
+    console.error(INSECURE_DEV_WARNING);
+    return "";
+  }
+
+  console.error(MISSING_S2S_SECRET_ERROR);
+  process.exit(1);
+}
+
+/**
+ * No secret (insecure-dev bypass only): always 127.0.0.1, including when
+ * MCP_HTTP_HOST is a wider address such as 0.0.0.0.
+ * A configured secret honors MCP_HTTP_HOST. Unset defaults to 127.0.0.1.
+ */
+function resolveListenHost(s2sSecret: string): string {
+  const configured = (process.env.MCP_HTTP_HOST ?? "").trim();
+  if (s2sSecret) return configured || LOOPBACK_HOST;
+  if (configured && !isLoopbackHost(configured)) {
+    console.error(
+      `WARNING: MCP_HTTP_HOST=${configured} is not a loopback address. ` +
+        "MCP_ALLOW_INSECURE_DEV=1 without CONDUIT_S2S_SECRET cannot listen there. " +
+        `Binding ${LOOPBACK_HOST} only.`
+    );
+  }
+  return LOOPBACK_HOST;
+}
 
 function createFreshServer(): Server {
   const server = new Server(
@@ -142,15 +238,13 @@ async function startStdioTransport(): Promise<void> {
   console.error("Pax8 MCP server running on stdio");
 }
 
-function headerValue(req: IncomingMessage, name: string): string | undefined {
-  const value = req.headers[name];
-  if (Array.isArray(value)) return value[0];
-  return value;
-}
-
-async function startHttpTransport(): Promise<void> {
+export async function startHttpTransport(): Promise<HttpServer> {
+  const s2sSecret = resolveHttpS2sSecret();
   const port = parseInt(process.env.MCP_HTTP_PORT || "8080", 10);
-  const host = process.env.MCP_HTTP_HOST || "0.0.0.0";
+  // Loopback unless the operator opts into a wider bind. A wider bind is
+  // honored only when CONDUIT_S2S_SECRET is set. The insecure-dev bypass
+  // always listens on 127.0.0.1, including when the image sets 0.0.0.0.
+  const host = resolveListenHost(s2sSecret);
   const authMode = (process.env.AUTH_MODE as AuthMode) || "env";
   const isGatewayMode = authMode === "gateway";
 
@@ -164,7 +258,7 @@ async function startHttpTransport(): Promise<void> {
           status: "ok",
           transport: "http",
           authMode: isGatewayMode ? "gateway" : "env",
-          s2sEnforced: S2S_SECRET !== "",
+          s2sEnforced: s2sSecret !== "",
           timestamp: new Date().toISOString(),
         })
       );
@@ -172,10 +266,10 @@ async function startHttpTransport(): Promise<void> {
     }
 
     if (url.pathname === "/mcp") {
-      if (
-        S2S_SECRET &&
-        !verifyS2sHeader(headerValue(req, S2S_HEADER), S2S_SECRET)
-      ) {
+      // Empty s2sSecret is only reachable when MCP_ALLOW_INSECURE_DEV=1;
+      // startup refuses otherwise. A configured secret is always enforced,
+      // before any credential extraction.
+      if (s2sSecret && !verifyS2sHeader(headerValue(req.headers[S2S_HEADER]), s2sSecret)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -201,11 +295,14 @@ async function startHttpTransport(): Promise<void> {
       let clientId: string | undefined;
       let clientSecret: string | undefined;
       if (isGatewayMode) {
-        clientId = headerValue(req, "x-pax8-client-id");
-        clientSecret = headerValue(req, "x-pax8-client-secret");
+        // Gateway mode: credentials must arrive on every request. Reject
+        // explicitly when either header is missing. Falling through would
+        // resolve PAX8_* from the process environment, which is not
+        // request-scoped.
+        clientId = headerValue(req.headers["x-pax8-client-id"]);
+        clientSecret = headerValue(req.headers["x-pax8-client-secret"]);
 
         if (!clientId || !clientSecret) {
-          console.error("Gateway mode: missing Pax8 credential headers");
           res.writeHead(401, { "Content-Type": "application/json" });
           res.end(
             JSON.stringify({
@@ -277,21 +374,12 @@ async function startHttpTransport(): Promise<void> {
       console.error(
         `Authentication mode: ${isGatewayMode ? "gateway (header-based)" : "env (environment variables)"}`
       );
-      console.error(
-        `Conduit S2S: ${S2S_SECRET ? "enforced" : "disabled (CONDUIT_S2S_SECRET empty)"}`
-      );
+      console.error(`Conduit S2S: ${s2sSecret ? "enforced" : "not enforced (local dev bypass)"}`);
       resolve();
     });
   });
 
-  const shutdown = async () => {
-    console.error("Shutting down Pax8 MCP server...");
-    await stopHttpServer();
-    process.exit(0);
-  };
-
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  return httpServer;
 }
 
 export async function stopHttpServer(): Promise<void> {
@@ -303,7 +391,19 @@ export async function stopHttpServer(): Promise<void> {
   });
 }
 
+function setupShutdownHandlers(): void {
+  const shutdown = async () => {
+    console.error("Shutting down Pax8 MCP server...");
+    await stopHttpServer();
+    process.exit(0);
+  };
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
 async function main() {
+  setupShutdownHandlers();
   const transportType = (process.env.MCP_TRANSPORT as TransportType) || "stdio";
 
   if (transportType === "http") {
@@ -325,8 +425,12 @@ process.on("uncaughtException", (error) => {
   process.exit(1);
 });
 
-main().catch((error) => {
-  const typed = toPax8Error(error);
-  console.error(`Failed to start Pax8 MCP server: ${typed.code}`);
-  process.exit(1);
-});
+// Vitest imports this module to call startHttpTransport. Skip the CLI
+// entrypoint there. `node dist/index.js` still starts stdio or HTTP.
+if (process.env.VITEST !== "true") {
+  main().catch((error) => {
+    const typed = toPax8Error(error);
+    console.error(`Failed to start Pax8 MCP server: ${typed.code}`);
+    process.exit(1);
+  });
+}

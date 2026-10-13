@@ -14,24 +14,20 @@ npm run build
 PAX8_CLIENT_ID=your-client-id PAX8_CLIENT_SECRET=your-client-secret npm start
 ```
 
-HTTP (what the container runs):
+HTTP refuses to start until `CONDUIT_S2S_SECRET` is set. Health is `GET /health` (no auth). The container image binds `0.0.0.0` inside the container and defaults to `AUTH_MODE=gateway`; publish the port on loopback:
 
 ```bash
-MCP_TRANSPORT=http PAX8_CLIENT_ID=your-client-id PAX8_CLIENT_SECRET=your-client-secret npm start
+CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" MCP_TRANSPORT=http npm start
 ```
-
-Listens on `http://0.0.0.0:8080/mcp`. Health is `GET /health`.
 
 ```bash
 docker build -t pax8-mcp .
-docker run -p 8080:8080 \
-  -e MCP_TRANSPORT=http \
-  -e PAX8_CLIENT_ID=your-client-id \
-  -e PAX8_CLIENT_SECRET=your-client-secret \
+docker run -p 127.0.0.1:8080:8080 \
+  -e CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" \
   pax8-mcp
 ```
 
-The published image is `ghcr.io/wyre-ai/pax8-mcp`.
+The published image is `ghcr.io/wyre-ai/pax8-mcp`. Generate the secret with `openssl rand -hex 32`. See [HTTP authentication](#http-authentication) for the `X-Gateway-S2S` header.
 
 ## Environment
 
@@ -43,18 +39,56 @@ The published image is `ghcr.io/wyre-ai/pax8-mcp`.
 | `PAX8_AUDIENCE` | No | `https://api.pax8.com` | Partner audience. `api://p8p.client` is the legacy audience |
 | `MCP_TRANSPORT` | No | `stdio` | `stdio` or `http` |
 | `MCP_HTTP_PORT` | No | `8080` | HTTP port |
-| `MCP_HTTP_HOST` | No | `0.0.0.0` | Bind address |
-| `AUTH_MODE` | No | `env` | `env` or `gateway` |
-| `CONDUIT_S2S_SECRET` | No | empty | When set, `POST /mcp` requires `X-Gateway-S2S`. Empty means enforcement is off |
+| `MCP_HTTP_HOST` | No | `127.0.0.1` | Bind address when `MCP_TRANSPORT=http`. A configured `CONDUIT_S2S_SECRET` honors this value. The container image sets `0.0.0.0`. Without a secret, `MCP_ALLOW_INSECURE_DEV=1` forces `127.0.0.1` |
+| `AUTH_MODE` | No | `env` (image: `gateway`) | `env` or `gateway`. Gateway mode requires `X-Pax8-Client-ID` and `X-Pax8-Client-Secret` on each `/mcp` request and never falls back to `PAX8_*`. `env` uses those variables only after S2S auth succeeds |
+| `CONDUIT_S2S_SECRET` | Yes for HTTP | empty | Service-to-service secret. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `secret`, `your-s2s-secret`, `replace-me`, and similar). Compose will not start when it is unset. Never commit a real value. Leave it empty in `.env.example` |
+| `MCP_ALLOW_INSECURE_DEV` | No | unset | Set to `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and listens on `127.0.0.1` only (a wider `MCP_HTTP_HOST` is overridden). A placeholder secret is still refused |
 
-Gateway mode (`AUTH_MODE=gateway`) reads credentials from each request instead of the environment:
+Copy [`.env.example`](.env.example). `/health` stays unauthenticated, does not read Pax8 credentials, and reports `s2sEnforced` as true or false, never the secret. The stdio transport does not use `CONDUIT_S2S_SECRET`.
 
-- `X-Pax8-Client-ID`
-- `X-Pax8-Client-Secret`
+### HTTP authentication
 
-Credentials stay on that request (AsyncLocalStorage). They are not written to `process.env` and are not logged.
+With `MCP_TRANSPORT=http` and `CONDUIT_S2S_SECRET` set, every `/mcp` request must include `X-Gateway-S2S`. The header value is:
 
-When `CONDUIT_S2S_SECRET` is set, `/mcp` rejects requests whose `X-Gateway-S2S` header was not signed with this container's secret. `/health` stays open and reports `s2sEnforced` as true or false, never the secret. This matches the other WYRE sidecars: enforcement is dark until Conduit provisions the per-vendor subkey.
+```text
+t=<unix seconds>,v1=<hex hmac-sha256>
+```
+
+`v1` is HMAC-SHA256 (hex, lowercase) of the ASCII string `t=<unix seconds>`, keyed with `CONDUIT_S2S_SECRET`. The timestamp must be within 300 seconds of the server clock. A missing or invalid header returns 401. The process never writes the secret to logs.
+
+```text
+X-Gateway-S2S: t=1710000000,v1=<hmac-sha256("t=1710000000")>
+```
+
+In `AUTH_MODE=gateway`, `/mcp` also requires `X-Pax8-Client-ID` and `X-Pax8-Client-Secret`. Those headers are the only credential source for that request. A request missing either header returns 401 and does not fall back to `PAX8_CLIENT_ID` / `PAX8_CLIENT_SECRET`. Credentials stay on that request (AsyncLocalStorage). They are not written to `process.env` and are not logged.
+
+### Docker Compose
+
+The checked-in Compose service is gateway mode. It does not set `PAX8_CLIENT_ID` or `PAX8_CLIENT_SECRET` and does not use `env_file`, so a project `.env` cannot inject static vendor credentials into the container. Compose still interpolates `CONDUIT_S2S_SECRET` from that file. The image listens on `0.0.0.0` inside the container; the published port is loopback.
+
+```bash
+CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" docker compose up
+```
+
+Compose refuses to start when `CONDUIT_S2S_SECRET` is unset. Every `/mcp` request must carry `X-Gateway-S2S` (see above) plus the `X-Pax8-*` credential headers.
+
+Single-tenant HTTP (`AUTH_MODE=env`) still requires the S2S secret, then uses `PAX8_CLIENT_ID` and `PAX8_CLIENT_SECRET`:
+
+```bash
+docker run \
+  -e CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" \
+  -e AUTH_MODE=env \
+  -e PAX8_CLIENT_ID=your-client-id \
+  -e PAX8_CLIENT_SECRET=your-client-secret \
+  -p 127.0.0.1:8080:8080 \
+  pax8-mcp
+```
+
+Local HTTP without a secret is development-only. It binds `127.0.0.1` and logs a warning. A non-loopback `MCP_HTTP_HOST` is overridden:
+
+```bash
+MCP_TRANSPORT=http MCP_ALLOW_INSECURE_DEV=1 npm start
+```
 
 ## Conduit grant names
 
@@ -144,7 +178,7 @@ Pax8 documents the hosted server at [devx.pax8.com/docs/mcp-server](https://devx
 | Quotes | Listed as a category | List, get, create a draft, add line items |
 | Errors | Not documented | Stable `code` plus HTTP status. Bodies are redacted |
 | Multi-tenant | One connection per client config | Gateway headers, isolated per request |
-| Gateway auth | None | `X-Gateway-S2S` when `CONDUIT_S2S_SECRET` is set |
+| Gateway auth | None | `X-Gateway-S2S` (`t=<unix seconds>,v1=<hmac-sha256>`) on every `/mcp` request |
 
 ## Interactive subscription card
 
