@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Bump vite to 8.4.3 (via lockfile refresh) to fix CVE-2026-140097 / GHSA-p4f5-76q4-ffq7 in the dev server (WYREAI-2194).
+
 ### Added
 
 - **Fleet HTTP and CI alignment.** `POST /mcp` verifies `X-Gateway-S2S` when `CONDUIT_S2S_SECRET` is set and leaves enforcement off when it is empty. `.github/workflows/ci.yml` typechecks, lints, tests, and builds on Node 20 and 22. The release workflow calls `WYRE-AI/reusable-workflows` and publishes `ghcr.io/wyre-ai/pax8-mcp`. Container App deploy stays disabled, matching the rest of the fleet. Image labels and `server.json` now point at `WYRE-AI`.
