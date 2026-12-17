@@ -110,3 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (HTTP 500) instead of rethrowing, so a single failing request can no longer
   crash the container via the global `unhandledRejection` handler. Non-`POST`
   requests to `/mcp` now return HTTP 405 (stateless mode is POST-only).
+
+### Changed
+
+- Release images are now signed with cosign keyless signing (Sigstore, GitHub OIDC), by digest. The release workflow pin moves to `WYRE-AI/reusable-workflows@4c8ca03`, and the caller grants `actions: read` where it was missing. See "Verifying the image" in the README.
+

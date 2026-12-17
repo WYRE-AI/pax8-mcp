@@ -23,7 +23,7 @@ jobs:
       id-token: write
       security-events: write
       actions: read # Security Scan: SARIF upload reads run metadata (caller requirement of 85387ad)
-    uses: WYRE-AI/reusable-workflows/.github/workflows/mcp-server-release.yml@85387ad9e5f2038d362ad95d00eb97e737b0f5f9
+    uses: WYRE-AI/reusable-workflows/.github/workflows/mcp-server-release.yml@4c8ca0362e784d01f7ad262ecd09132f8484f0e1
     with:
       server-name: pax8-mcp
       image-name: ghcr.io/wyre-ai/pax8-mcp
