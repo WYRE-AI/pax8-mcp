@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Upgrade busybox in the container image to 1.38.0-r13 or later (`apk upgrade --no-cache busybox busybox-binsh` in the runtime stage). This clears CVE-2026-124747 (high), CVE-2026-38753 and CVE-2026-38755 (medium), and CVE-2025-60876 (low), which the `node:26-alpine` base still ships as busybox 1.38.0-r9.
+
 ### Added
 
 - **Fleet HTTP and CI alignment.** `POST /mcp` verifies `X-Gateway-S2S` when `CONDUIT_S2S_SECRET` is set and leaves enforcement off when it is empty. `.github/workflows/ci.yml` typechecks, lints, tests, and builds on Node 20 and 22. The release workflow calls `WYRE-AI/reusable-workflows` and publishes `ghcr.io/wyre-ai/pax8-mcp`. Container App deploy stays disabled, matching the rest of the fleet. Image labels and `server.json` now point at `WYRE-AI`.
