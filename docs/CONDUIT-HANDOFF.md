@@ -26,7 +26,7 @@ Swap the Pax8 vendor `containerUrl` to this sidecar's Container App URL (the `/m
 
 - `X-Pax8-Client-ID`
 - `X-Pax8-Client-Secret`
-- `X-Gateway-S2S` once `CONDUIT_S2S_SECRET` is provisioned for this vendor (enforcement is off while that secret is empty)
+- `X-Gateway-S2S` signed with this vendor's `CONDUIT_S2S_SECRET` (`t=<unix seconds>,v1=<hex hmac-sha256 of t=...>`). The HTTP server refuses to start when that secret is empty or a known placeholder
 
 Customers who already use Pax8 through Conduit should use Conduit only. Do not also paste the Pax8 Claude Desktop config for `https://mcp.pax8.com/v1/mcp`.
 
