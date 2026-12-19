@@ -107,6 +107,12 @@ Tools are organized into domains. Use `pax8_navigate` to select a domain, then u
 - `pax8_orders_get` — Get order by ID
 - `pax8_orders_create` — **Write.** Place a new product purchase (not a seat increase)
 
+### Invoices
+
+- `pax8_invoices_list` — List invoices with date range and status filters
+- `pax8_invoices_get` — Get invoice by ID
+- `pax8_invoices_items` — Get line items for an invoice
+
 ## Write tools
 
 `pax8_subscriptions_update` and `pax8_orders_create` change what the partner is billed for. Both refuse to call Pax8 unless the caller passes `confirm: true` (boolean). `pax8_orders_create` with `isMock: true` only validates and does not require `confirm`.
@@ -131,12 +137,6 @@ Conduit's Pax8 grant today is the read-only set `list-companies`, `list-products
 - `pax8_orders_create` (suggested grant alias `pax8-create-order`)
 
 On this server, domain tools are listed after `pax8_navigate`. A gateway that intersects the grant with the initial `tools/list` (navigation only) will not see the write tools until that discovery behavior is updated separately.
-
-### Invoices
-
-- `pax8_invoices_list` — List invoices with date range and status filters
-- `pax8_invoices_get` — Get invoice by ID
-- `pax8_invoices_items` — Get line items for an invoice
 
 ## License
 

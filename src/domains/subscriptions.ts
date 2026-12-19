@@ -83,6 +83,11 @@ export const subscriptionTools: Tool[] = [
           description:
             "Positive whole number of seats to add to the current quantity. Use 1 to buy one more seat. Do not also pass quantity.",
         },
+        expectedQuantity: {
+          type: "number",
+          description:
+            "Optional whole number of seats expected as the current quantity. The update is refused when the freshly read quantity does not match.",
+        },
         quantity: {
           type: "number",
           description:
@@ -259,6 +264,7 @@ export interface SubscriptionUpdatePlan {
   subscriptionId: string;
   increaseBy?: number;
   absoluteQuantity?: number;
+  expectedQuantity?: number;
   allowDecrease: boolean;
   extra: Record<string, unknown>;
 }
@@ -322,6 +328,17 @@ export function planSubscriptionUpdate(
     absoluteQuantity = args.quantity;
   }
 
+  let expectedQuantity: number | undefined;
+  if (args.expectedQuantity !== undefined) {
+    if (!isWholeNumber(args.expectedQuantity) || args.expectedQuantity < 0) {
+      return {
+        ok: false,
+        message: "expectedQuantity must be a whole number of at least 0.",
+      };
+    }
+    expectedQuantity = args.expectedQuantity;
+  }
+
   const extra: Record<string, unknown> = {};
   if (args.billingTerm !== undefined) {
     if (typeof args.billingTerm !== "string" || !BILLING_TERMS.has(args.billingTerm)) {
@@ -361,6 +378,7 @@ export function planSubscriptionUpdate(
       subscriptionId,
       increaseBy,
       absoluteQuantity,
+      expectedQuantity,
       allowDecrease: args.allowDecrease === true,
       extra,
     },
@@ -412,6 +430,13 @@ export function subscriptionUpdateBody(
         ok: false,
         message:
           "Cannot change quantity because the current subscription quantity is missing or not a number. Nothing was changed.",
+      };
+    }
+
+    if (plan.expectedQuantity !== undefined && current !== plan.expectedQuantity) {
+      return {
+        ok: false,
+        message: `Current quantity is ${current}, not the expected ${plan.expectedQuantity}. The seat may already have been bought. Nothing was changed.`,
       };
     }
 

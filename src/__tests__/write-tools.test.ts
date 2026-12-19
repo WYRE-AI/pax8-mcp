@@ -99,6 +99,33 @@ describe("planSubscriptionUpdate", () => {
     ).toBe(false);
   });
 
+  it("accepts an expected current quantity and rejects an invalid value", () => {
+    expect(
+      planSubscriptionUpdate({
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+      }).ok
+    ).toBe(true);
+    expect(
+      planSubscriptionUpdate({
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4.5,
+      }).ok
+    ).toBe(false);
+    expect(
+      planSubscriptionUpdate({
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: -1,
+      }).ok
+    ).toBe(false);
+  });
+
   it("does not treat the string true as allowDecrease", () => {
     const planned = planSubscriptionUpdate({
       subscriptionId: SUB_ID,
@@ -126,6 +153,17 @@ describe("subscriptionUpdateBody", () => {
   it("adds increaseBy to the current quantity", () => {
     const update = subscriptionUpdateBody(activeSubscription(4), plan());
     expect(update).toEqual({ ok: true, body: { quantity: 5 } });
+  });
+
+  it("refuses an increase when the expected quantity differs from the current quantity", () => {
+    const update = subscriptionUpdateBody(
+      activeSubscription(5),
+      plan({ expectedQuantity: 4 })
+    );
+    expect(update.ok).toBe(false);
+    if (!update.ok) {
+      expect(update.message).toMatch(/Current quantity is 5, not the expected 4/);
+    }
   });
 
   it("refuses a decrease unless allowDecrease is true", () => {
@@ -240,6 +278,29 @@ describe("pax8_subscriptions_update", () => {
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toMatch(/confirm=true/);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not PUT when the expected quantity differs from the current quantity", async () => {
+    fetchMock
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(jsonResponse(activeSubscription(5)));
+
+    const result = await handleSubscriptionTool(
+      "pax8_subscriptions_update",
+      {
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+      }
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(
+      /Current quantity is 5, not the expected 4/
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1].method).toBe("GET");
   });
 
   it("does not PUT when the new quantity would decrease seats", async () => {
