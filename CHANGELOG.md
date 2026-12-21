@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The HTTP transport no longer exits on a malformed request (WYREAI-741).** The request
+  target was parsed against the client-supplied `Host` header, and a value that does not parse
+  (or a target such as `//`) threw inside the request listener before authentication. The
+  target is now parsed against a fixed base, so `Host` is no longer consulted, and a target
+  that still cannot be parsed gets a `400` JSON response while the server keeps running.
+
 - **Sessions could not see granted Pax8 tools.** `tools/list` previously returned only `pax8_navigate` until a domain was chosen, and that choice lived in module state shared by every HTTP request. Remote clients that do not apply `tools/list_changed` (including Conduit) therefore saw none of the granted tools.
 - **Wrong Partner API paths and query names.** Provisioning details now call `/products/{id}/provision-details`. Product search uses `search` (the old `name` argument is mapped). Invoice date filters use `invoiceDateRangeStart` / `invoiceDateRangeEnd`. List calls send `page` and `size` (default 50, max 200). Subscription status `PendingAutomatic` is sent as `PendingAutomated`.
 - **Token request matches current partner docs.** Default token URL is `https://api.pax8.com/v1/token` with audience `https://api.pax8.com`. Override with `PAX8_TOKEN_URL` and `PAX8_AUDIENCE` for a legacy login host.
