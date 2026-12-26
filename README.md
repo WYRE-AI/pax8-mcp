@@ -6,7 +6,7 @@ Use this server through **Conduit**. Do not also paste Pax8's hosted MCP (`https
 
 ## Quick start
 
-Node.js >= 20. Create API credentials in the Pax8 Integrations Hub (client id and client secret). Partner calls use audience `https://api.pax8.com` against `POST https://api.pax8.com/v1/token`.
+Node.js >= 22 (see `engines` in `package.json`). Create API credentials in the Pax8 Integrations Hub (client id and client secret). Partner calls use audience `https://api.pax8.com` against `POST https://api.pax8.com/v1/token`.
 
 ```bash
 npm install
@@ -32,6 +32,8 @@ docker run -p 8080:8080 \
 ```
 
 The published image is `ghcr.io/wyre-ai/pax8-mcp`.
+
+The official MCP Registry name for this server is `io.github.WYRE-AI/pax8-mcp`. Its [`server.json`](server.json) entry points at the OCI image `ghcr.io/wyre-ai/pax8-mcp`.
 
 ## Environment
 
