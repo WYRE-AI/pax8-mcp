@@ -420,7 +420,8 @@ describe("gateway /mcp auth", () => {
 
   it("accepts a valid S2S header plus credential headers and uses those credentials", async () => {
     const logs = captureStderr();
-    process.env.CONDUIT_S2S_SECRET = `  ${S2S_SECRET}  `;
+    const paddedSecret = `  ${S2S_SECRET}  `;
+    process.env.CONDUIT_S2S_SECRET = paddedSecret;
     delete process.env.MCP_ALLOW_INSECURE_DEV;
     process.env.MCP_HTTP_HOST = "127.0.0.1";
     process.env.AUTH_MODE = "gateway";
@@ -428,18 +429,24 @@ describe("gateway /mcp auth", () => {
     const port = (await listen()).port;
     const fetchState = installFetchStub();
 
-    const response = await sendHttp({
-      port,
-      method: "POST",
-      path: "/mcp",
-      headers: mcpHeaders({
-        "x-gateway-s2s": mintS2sHeader(S2S_SECRET),
-        "x-pax8-client-id": HEADER_CLIENT_ID,
-        "x-pax8-client-secret": HEADER_CLIENT_SECRET,
-      }),
-      body: companiesCallBody,
-    });
+    const sendSignedRequest = (secret: string) =>
+      sendHttp({
+        port,
+        method: "POST",
+        path: "/mcp",
+        headers: mcpHeaders({
+          "x-gateway-s2s": mintS2sHeader(secret),
+          "x-pax8-client-id": HEADER_CLIENT_ID,
+          "x-pax8-client-secret": HEADER_CLIENT_SECRET,
+        }),
+        body: companiesCallBody,
+      });
 
+    const rejected = await sendSignedRequest(paddedSecret.trim());
+    expect(rejected.status).toBe(401);
+    expect(fetchState.calls).toBe(0);
+
+    const response = await sendSignedRequest(paddedSecret);
     expect(response.status).toBe(200);
     expect(fetchState.tokenBodies).toHaveLength(1);
     const token = JSON.parse(fetchState.tokenBodies[0] ?? "{}") as {

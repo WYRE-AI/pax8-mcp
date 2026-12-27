@@ -100,16 +100,18 @@ function isLoopbackHost(host: string): boolean {
 
 /**
  * Secret for X-Gateway-S2S on /mcp. Read at HTTP startup, not module load.
- * Empty fails closed unless MCP_ALLOW_INSECURE_DEV=1. A known placeholder
+ * The HMAC key is used exactly as configured. Empty or whitespace-only values
+ * fail closed unless MCP_ALLOW_INSECURE_DEV=1. A known placeholder
  * always fails closed. The secret value is never written to logs.
  */
 function resolveHttpS2sSecret(): string {
-  const secret = (process.env.CONDUIT_S2S_SECRET ?? "").trim();
-  if (KNOWN_PLACEHOLDER_SECRETS.has(secret.toLowerCase())) {
+  const secret = process.env.CONDUIT_S2S_SECRET ?? "";
+  const trimmed = secret.trim();
+  if (KNOWN_PLACEHOLDER_SECRETS.has(trimmed.toLowerCase())) {
     console.error(PLACEHOLDER_S2S_SECRET_ERROR);
     process.exit(1);
   }
-  if (secret) return secret;
+  if (trimmed) return secret;
 
   if (process.env.MCP_ALLOW_INSECURE_DEV === "1") {
     console.error(INSECURE_DEV_WARNING);

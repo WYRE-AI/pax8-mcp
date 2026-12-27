@@ -9,6 +9,12 @@ function isLoopbackAuthority(authority: string): boolean {
   return host === "localhost" || host === "[::1]" || isIPv4(host);
 }
 
+/**
+ * Requires a loopback Host (localhost, 127.0.0.0/8, or [::1]) with an optional
+ * valid port. A missing Host is rejected. Origin is optional, but when present
+ * it must be an HTTP or HTTPS origin with a loopback host. The guard rejects
+ * "null", other schemes, paths, and foreign hosts.
+ */
 export function isLocalRequest({ host, origin }: IncomingHttpHeaders): boolean {
   if (!host || !isLoopbackAuthority(host)) return false;
   if (origin === undefined) return true;
