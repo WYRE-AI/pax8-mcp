@@ -17,7 +17,8 @@ PAX8_CLIENT_ID=your-client-id PAX8_CLIENT_SECRET=your-client-secret npm start
 HTTP refuses to start until `CONDUIT_S2S_SECRET` is set. Health is `GET /health` (no auth). The container image binds `0.0.0.0` inside the container and defaults to `AUTH_MODE=gateway`; publish the port on loopback:
 
 ```bash
-CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" MCP_TRANSPORT=http npm start
+PAX8_CLIENT_ID=your-client-id PAX8_CLIENT_SECRET=your-client-secret \
+  CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" MCP_TRANSPORT=http npm start
 ```
 
 ```bash
@@ -27,7 +28,7 @@ docker run -p 127.0.0.1:8080:8080 \
   pax8-mcp
 ```
 
-The published image is `ghcr.io/wyre-ai/pax8-mcp`. Generate the secret with `openssl rand -hex 32`. See [HTTP authentication](#http-authentication) for the `X-Gateway-S2S` header.
+The published image is `ghcr.io/wyre-ai/pax8-mcp`. For self-hosted use, generate the secret with `openssl rand -hex 32`. For Conduit, use the [Pax8-specific key provisioned by Conduit](docs/CONDUIT-HANDOFF.md). See [HTTP authentication](#http-authentication) for the `X-Gateway-S2S` header.
 
 The official MCP Registry name for this server is `io.github.WYRE-AI/pax8-mcp`. Its [`server.json`](server.json) entry points at the OCI image `ghcr.io/wyre-ai/pax8-mcp`.
 
@@ -44,7 +45,7 @@ The official MCP Registry name for this server is `io.github.WYRE-AI/pax8-mcp`. 
 | `MCP_HTTP_HOST` | No | `127.0.0.1` | Bind address when `MCP_TRANSPORT=http`. A configured `CONDUIT_S2S_SECRET` honors this value. The container image sets `0.0.0.0`. Without a secret, `MCP_ALLOW_INSECURE_DEV=1` forces `127.0.0.1` |
 | `AUTH_MODE` | No | `env` (image: `gateway`) | `env` or `gateway`. Gateway mode requires `X-Pax8-Client-ID` and `X-Pax8-Client-Secret` on each `/mcp` request and never falls back to `PAX8_*`. `env` uses those variables only after S2S auth succeeds |
 | `CONDUIT_S2S_SECRET` | Yes for HTTP | empty | Service-to-service secret. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `secret`, `your-s2s-secret`, `replace-me`, and similar). Compose will not start when it is unset. Never commit a real value. Leave it empty in `.env.example` |
-| `MCP_ALLOW_INSECURE_DEV` | No | unset | Set to `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and listens on `127.0.0.1` only (a wider `MCP_HTTP_HOST` is overridden). A placeholder secret is still refused |
+| `MCP_ALLOW_INSECURE_DEV` | No | unset | Set to `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and listens on `127.0.0.1` only (a wider `MCP_HTTP_HOST` is overridden). During this bypass, `/mcp` requires a loopback `Host` and, if present, a loopback HTTP(S) `Origin`. A placeholder secret is still refused |
 
 Copy [`.env.example`](.env.example). `/health` stays unauthenticated, does not read Pax8 credentials, and reports `s2sEnforced` as true or false, never the secret. The stdio transport does not use `CONDUIT_S2S_SECRET`.
 
@@ -66,13 +67,13 @@ In `AUTH_MODE=gateway`, `/mcp` also requires `X-Pax8-Client-ID` and `X-Pax8-Clie
 
 ### Docker Compose
 
-The checked-in Compose service is gateway mode. It does not set `PAX8_CLIENT_ID` or `PAX8_CLIENT_SECRET` and does not use `env_file`, so a project `.env` cannot inject static vendor credentials into the container. Compose still interpolates `CONDUIT_S2S_SECRET` from that file. The image listens on `0.0.0.0` inside the container; the published port is loopback.
+The checked-in Compose service is gateway mode. It does not set `PAX8_CLIENT_ID` or `PAX8_CLIENT_SECRET` and does not use `env_file`, so a project `.env` cannot inject static vendor credentials into the container. Compose reads `CONDUIT_S2S_SECRET` from the exported shell environment or, if unset, from the project `.env`. The image listens on `0.0.0.0` inside the container; the published port is loopback.
 
 ```bash
-CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" docker compose up
+docker compose up
 ```
 
-Compose refuses to start when `CONDUIT_S2S_SECRET` is unset. Every `/mcp` request must carry `X-Gateway-S2S` (see above) plus the `X-Pax8-*` credential headers.
+Compose refuses to start when `CONDUIT_S2S_SECRET` is unset or empty. Every `/mcp` request must carry `X-Gateway-S2S` (see above) plus the `X-Pax8-*` credential headers.
 
 Single-tenant HTTP (`AUTH_MODE=env`) still requires the S2S secret, then uses `PAX8_CLIENT_ID` and `PAX8_CLIENT_SECRET`:
 
@@ -89,7 +90,8 @@ docker run \
 Local HTTP without a secret is development-only. It binds `127.0.0.1` and logs a warning. A non-loopback `MCP_HTTP_HOST` is overridden:
 
 ```bash
-MCP_TRANSPORT=http MCP_ALLOW_INSECURE_DEV=1 npm start
+PAX8_CLIENT_ID=your-client-id PAX8_CLIENT_SECRET=your-client-secret \
+  MCP_TRANSPORT=http MCP_ALLOW_INSECURE_DEV=1 npm start
 ```
 
 ## Conduit grant names

@@ -36,6 +36,7 @@ import { handleOrderTool } from "./domains/orders.js";
 import { handleProductTool } from "./domains/products.js";
 import { handleQuoteTool } from "./domains/quotes.js";
 import { handleSubscriptionTool } from "./domains/subscriptions.js";
+import { isLocalRequest } from "./local-request-guard.js";
 import { registerResourceHandlers } from "./resources.js";
 import { S2S_HEADER, verifyS2sHeader } from "./s2s-verify.js";
 import { toPax8Error } from "./utils/errors.js";
@@ -269,6 +270,12 @@ export async function startHttpTransport(): Promise<HttpServer> {
       // Empty s2sSecret is only reachable when MCP_ALLOW_INSECURE_DEV=1;
       // startup refuses otherwise. A configured secret is always enforced,
       // before any credential extraction.
+      if (s2sSecret === "" && !isLocalRequest(req.headers)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Local development requires a loopback Host and Origin if present." }));
+        return;
+      }
+
       if (s2sSecret && !verifyS2sHeader(headerValue(req.headers[S2S_HEADER]), s2sSecret)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(
