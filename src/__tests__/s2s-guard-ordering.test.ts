@@ -92,7 +92,8 @@ beforeAll(async () => {
   delete process.env.PAX8_CLIENT_ID;
   delete process.env.PAX8_CLIENT_SECRET;
 
-  await import("../index.js");
+  const server = await import("../index.js");
+  await server.startHttpTransport();
   await waitForServerReady();
 });
 

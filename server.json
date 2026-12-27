@@ -46,7 +46,7 @@
         },
         {
           "name": "CONDUIT_S2S_SECRET",
-          "description": "When set, /mcp requires a valid X-Gateway-S2S header. Empty disables enforcement.",
+          "description": "Required for HTTP. /mcp requires X-Gateway-S2S signed with this secret. Empty and known placeholders refuse to start the HTTP transport. Stdio does not use it.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"

@@ -22,11 +22,15 @@ Module-level navigation state is gone. It was shared across HTTP requests, so on
 
 This repository does not change the gateway. If the Pax8 vendor record still points `containerUrl` at Pax8's hosted MCP (`https://mcp.pax8.com/v1/mcp`) instead of this sidecar, the session keeps using the hosted path (legacy MCP token or OAuth 2.0) and will not pick up this image.
 
+Self-hosters can generate their own key. For Conduit, configure the sidecar with the Pax8-specific `CONDUIT_S2S_SECRET` that Conduit already provisions. A mismatched key still lets the sidecar start and return 200 on `/health`, but every Conduit request to `/mcp` returns 401.
+
+Before switching the Pax8 vendor `containerUrl`, verify that a `tools/list` request to `POST /mcp` succeeds with both Pax8 credential headers and a valid `X-Gateway-S2S` signed with the Conduit-provisioned key.
+
 Swap the Pax8 vendor `containerUrl` to this sidecar's Container App URL (the `/mcp` path this image serves). Credential injection stays the gateway's job:
 
 - `X-Pax8-Client-ID`
 - `X-Pax8-Client-Secret`
-- `X-Gateway-S2S` once `CONDUIT_S2S_SECRET` is provisioned for this vendor (enforcement is off while that secret is empty)
+- `X-Gateway-S2S` signed with this vendor's `CONDUIT_S2S_SECRET` (`t=<unix seconds>,v1=<hex hmac-sha256 of t=...>`). The HTTP server refuses to start when that secret is empty or a known placeholder
 
 Customers who already use Pax8 through Conduit should use Conduit only. Do not also paste the Pax8 Claude Desktop config for `https://mcp.pax8.com/v1/mcp`.
 
