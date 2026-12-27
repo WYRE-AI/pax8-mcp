@@ -6,7 +6,7 @@ Use this server through **Conduit**. Do not also paste Pax8's hosted MCP (`https
 
 ## Quick start
 
-Node.js >= 20. Create API credentials in the Pax8 Integrations Hub (client id and client secret). Partner calls use audience `https://api.pax8.com` against `POST https://api.pax8.com/v1/token`.
+Node.js >= 22 (see `engines` in `package.json`). Create API credentials in the Pax8 Integrations Hub (client id and client secret). Partner calls use audience `https://api.pax8.com` against `POST https://api.pax8.com/v1/token`.
 
 ```bash
 npm install
@@ -28,6 +28,8 @@ docker run -p 127.0.0.1:8080:8080 \
 ```
 
 The published image is `ghcr.io/wyre-ai/pax8-mcp`. Generate the secret with `openssl rand -hex 32`. See [HTTP authentication](#http-authentication) for the `X-Gateway-S2S` header.
+
+The official MCP Registry name for this server is `io.github.WYRE-AI/pax8-mcp`. Its [`server.json`](server.json) entry points at the OCI image `ghcr.io/wyre-ai/pax8-mcp`.
 
 ## Environment
 
@@ -194,6 +196,34 @@ npm run build
 ```
 
 Fleet notes: [docs/FLEET-AUDIT.md](docs/FLEET-AUDIT.md).
+
+## Verifying the image
+
+Release images on `ghcr.io/wyre-ai/pax8-mcp` are signed with
+[cosign](https://docs.sigstore.dev/cosign/overview/) keyless signing (Sigstore,
+GitHub OIDC) by the shared
+[release workflow](https://github.com/WYRE-AI/reusable-workflows#verifying-the-image).
+Releases published before signing was turned on are not signed.
+
+**cosign v3 or later is required.** Images are signed with cosign v3, which uses
+the new Sigstore bundle format; cosign v2 does not find the signature.
+
+Resolve the tag to a digest, then verify the digest:
+
+```bash
+IMAGE=ghcr.io/wyre-ai/pax8-mcp
+DIGEST=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')
+
+cosign verify "$IMAGE@$DIGEST" \
+  --certificate-identity-regexp '^https://github\.com/WYRE-AI/reusable-workflows/\.github/workflows/mcp-server-release\.yml@.+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository WYRE-AI/pax8-mcp \
+  --certificate-github-workflow-ref refs/heads/main \
+  --certificate-github-workflow-trigger push
+```
+
+Deploy by the `@sha256:...` digest, not a tag. Each release's workflow summary
+prints the digest and this command with the values filled in.
 
 ## License
 
