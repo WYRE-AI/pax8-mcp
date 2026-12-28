@@ -13,7 +13,8 @@ export type Pax8ErrorCode =
   | "validation"
   | "upstream"
   | "network"
-  | "config";
+  | "config"
+  | "aborted";
 
 const SECRET_FIELD_RE =
   /((?:access_token|client_secret|client_id|refresh_token|id_token|authorization)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi;
@@ -45,6 +46,11 @@ export class Pax8ApiError extends Error {
   readonly code: Pax8ErrorCode;
   readonly status?: number;
   readonly retryAfter?: string;
+  /**
+   * True when the failure happened before the API request was dispatched
+   * (for example, the access token could not be refreshed). Nothing was sent.
+   */
+  beforeDispatch?: boolean;
 
   constructor(
     code: Pax8ErrorCode,

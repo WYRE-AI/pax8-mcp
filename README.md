@@ -140,7 +140,7 @@ Page arguments are `page` (0-based) and `size` (default 50, maximum 200), except
 
 - `pax8_subscriptions_list` — company, product, status, billing term
 - `pax8_subscriptions_get` — also renders the MCP Apps subscription card where the host supports it
-- `pax8_subscriptions_update` — quantity, billing term, price, or start date
+- `pax8_subscriptions_update` — **Write.** Requires `confirm: true`. Buy more seats on an existing subscription (`increaseBy`), or change quantity, billing term, or start date
 - `pax8_subscriptions_history` — lineage, newest first
 - `pax8_subscriptions_cancel` — requires `confirm: true`
 - `pax8_subscriptions_usage` — usage summaries
@@ -150,7 +150,7 @@ Page arguments are `page` (0-based) and `size` (default 50, maximum 200), except
 
 - `pax8_orders_list` — optional `companyId`. Pax8 does not return future-dated orders here.
 - `pax8_orders_get`
-- `pax8_orders_create` — set `isMock: true` to validate without placing the order. Provisioning details may be `{key, values[]}` or a plain object.
+- `pax8_orders_create` — **Write.** Requires `confirm: true` to place a new product purchase (not a seat increase). Set `isMock: true` to validate without placing the order. Provisioning details may be `{key, values[]}` or a plain object.
 
 ### Invoices
 
@@ -226,6 +226,42 @@ cosign verify "$IMAGE@$DIGEST" \
 
 Deploy by the `@sha256:...` digest, not a tag. Each release's workflow summary
 prints the digest and this command with the values filled in.
+
+## Write tools
+
+`pax8_subscriptions_update` and `pax8_orders_create` change what the partner is billed for. Both refuse to call Pax8 unless the caller passes `confirm: true` (boolean). `pax8_orders_create` with `isMock: true` only validates and does not require `confirm`.
+
+Buy one more seat of a product the company already subscribes to with `pax8_subscriptions_update`:
+
+- `subscriptionId` — from `pax8_subscriptions_list` / `pax8_subscriptions_get`
+- `increaseBy: 1`
+- `expectedQuantity` — the seat count observed before deciding to buy (required with `increaseBy`)
+- `expectedCurrentSubscriptionId` — the `currentSubscriptionId` observed at the same time (`id` when the subscription was never modified) (required with `increaseBy`)
+- `confirm: true`
+
+That reads the current quantity and sends `PUT /v1/subscriptions/{subscriptionId}` with `quantity` set to current + `increaseBy`. This is the Pax8 call behind a "Purchased" action that should add a Microsoft 365 seat and then retry license assignment. Do not use `pax8_orders_create` for that case. Pax8's create-order line item does not take the existing subscription id as a quantity change; `POST /v1/orders` starts a new purchase.
+
+`increaseBy` requires `expectedQuantity`. If the same confirmed request is repeated after Pax8 already applied it, the freshly read quantity no longer matches `expectedQuantity` and the retry is refused, so a lost response does not buy a second seat. `expectedQuantity` is also checked on quantity, billing-term, start-date, and price updates when it is supplied. Updates to the same subscription are serialized within one server process only. Operational constraints:
+
+- **Single-process serialization only.** A deployment with more than one replica must route writes for a subscription through a single replica or an external lock.
+- **External writers are not serialized.** Another replica, the Pax8 portal, or another integration can change the subscription between this server's read and its PUT.
+- **No conditional write at Pax8.** `PUT /v1/subscriptions/{id}` sends an absolute quantity and offers no ETag/`If-Match` precondition and no idempotency key.
+- **Disconnected callers.** If the caller that confirmed a queued update disconnects (the MCP request is cancelled) before the update starts, the update is refused with `{ "error": { "code": "aborted" } }` and nothing is sent to Pax8. Once the PUT has been dispatched, a cancellation does not abort it: the server waits for the Pax8 response, so the next queued update reads the outcome of this one. If the PUT fails after dispatch and the caller cancelled, the result is `{ "error": { "code": "unknown_outcome" } }`, and the subscription must be re-read before retrying. If Pax8 answered with a 4xx error, that vendor error is returned instead. A dispatched PUT is limited to 30 seconds; a timeout, network failure, or 5xx leaves the outcome unconfirmed. Later updates to that subscription by the same tenant are then refused with `unknown_outcome` until `pax8_subscriptions_get` successfully reads it. Only a read that started after the outcome became unconfirmed clears that block; a read that was already in flight does not. The block does not expire with time. If one tenant has 1,000 blocked subscriptions and another unconfirmed outcome cannot be recorded, that tenant's subscription updates are refused with `{ "error": { "code": "unconfirmed_write_tracking_overflow" } }` until the server restarts. Other tenants on the same server are not affected, and re-reading a subscription does not clear this overflow. A failure to obtain or refresh the access token happens before the PUT is sent, so it does not block later updates.
+- **Stateless sidecar boundary.** The unconfirmed-write markers are held only in this server process's memory. They guard retries within one running process. They do not survive a restart or replacement, and they are not shared between replicas. Across restarts, protection relies on the `expectedQuantity` and `expectedCurrentSubscriptionId` preconditions, which are checked against the subscription as Pax8 returns it in the GET immediately before the PUT. Those checks reject a retry once the earlier change is visible in Pax8, but they cannot prove that an earlier PUT whose outcome is unknown is no longer pending. Durable write-intent tracking across restarts and replicas belongs in the Conduit gateway, not in this stateless sidecar. `subscriptionId` must be a UUID for `pax8_subscriptions_get` and `pax8_subscriptions_update`; surrounding whitespace and letter case are ignored, and any other form is refused before Pax8 is called.
+- **Lost responses.** After a lost response or network timeout, re-read the subscription before retrying, and retry with the original `expectedCurrentSubscriptionId`. `expectedQuantity` is a count, not an operation id: if an intervening decrease restored the original count, the quantity matches again. Pax8 creates a new subscription record for every change, so `currentSubscriptionId` still differs after that decrease, and the retried `increaseBy` is refused.
+
+Seat decreases are refused unless `allowDecrease: true`, and only when the user explicitly asked to remove seats. Quantity `0` is refused. This tool does not cancel a subscription. A price change is a confirmed write like the other fields and still requires `confirm: true`. Pax8 itself rejects updates to subscriptions that have not started yet; the tool also refuses `Cancelled` and `PendingCancel` records before the PUT.
+
+`pax8_orders_create` is for a product the company does not already have. It sends `POST /v1/orders`. Pax8 requires `lineItemNumber` on each line (filled from the 1-based index when omitted), a positive whole-number `quantity`, and `billingTerm`. Pass `isMock: true` to validate without storing the order. Scheduled or future-dated orders are not supported by Pax8.
+
+## Conduit
+
+Conduit's Pax8 grant today is the read-only set `list-companies`, `list-products`, `lookup-product`, `get-product-by-uuid`, `list-subscriptions`, `list-orders`, and `list-invoices` (hyphenated `pax8-*` names in the gateway). Shipping this image does not by itself put the write tools in a session. Conduit still needs a grant/tier/tool-list change for:
+
+- `pax8_subscriptions_update` (suggested grant alias `pax8-update-subscription`)
+- `pax8_orders_create` (suggested grant alias `pax8-create-order`)
+
+`tools/list` returns the full catalog, including these write tools, so a gateway grant decides whether a session can call them.
 
 ## License
 

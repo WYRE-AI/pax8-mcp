@@ -55,11 +55,12 @@ export class Pax8Client {
    * Authenticate with the Pax8 token endpoint.
    * Caches the token until expiry. The access token is never logged.
    */
-  async authenticate(): Promise<void> {
+  async authenticate(signal?: AbortSignal): Promise<void> {
     let response: Response;
     try {
       response = await fetch(this.tokenUrl(), {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           client_id: this.config.clientId,
@@ -69,6 +70,7 @@ export class Pax8Client {
         }),
       });
     } catch (error) {
+      if (signal?.aborted) throw abortedRequestError("POST", "token");
       const message = error instanceof Error ? error.message : "token request failed";
       throw new Pax8ApiError("network", `Pax8 authentication failed: ${message}`);
     }
@@ -82,12 +84,24 @@ export class Pax8Client {
       );
     }
 
-    const data = (await response.json()) as {
-      access_token?: string;
-      expires_in?: number;
-    };
+    let data: { access_token?: unknown; expires_in?: unknown };
+    try {
+      const parsed: unknown = await response.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("token response is not an object");
+      }
+      data = parsed as { access_token?: unknown; expires_in?: unknown };
+    } catch {
+      // Malformed JSON or a non-object body: no token, and no API request
+      // was dispatched with it.
+      throw new Pax8ApiError(
+        "auth",
+        "Pax8 authentication returned a malformed token response",
+        { status: response.status }
+      );
+    }
 
-    if (!data.access_token) {
+    if (typeof data.access_token !== "string" || data.access_token === "") {
       throw new Pax8ApiError("auth", "Pax8 authentication returned no access token", {
         status: response.status,
       });
@@ -102,9 +116,9 @@ export class Pax8Client {
   /**
    * Ensure we have a valid access token, refreshing if needed
    */
-  private async ensureAuth(): Promise<string> {
+  private async ensureAuth(signal?: AbortSignal): Promise<string> {
     if (!this.accessToken || Date.now() >= this.tokenExpiry) {
-      await this.authenticate();
+      await this.authenticate(signal);
     }
     return this.accessToken!;
   }
@@ -124,9 +138,28 @@ export class Pax8Client {
     path: string,
     params?: Record<string, string>,
     body?: unknown,
-    apiVersion: Pax8ApiVersion = "v1"
+    apiVersion: Pax8ApiVersion = "v1",
+    signal?: AbortSignal,
+    timeoutMs?: number
   ): Promise<unknown> {
-    const token = await this.ensureAuth();
+    if (signal?.aborted) throw abortedRequestError(method, path);
+    let token: string;
+    try {
+      token = await this.ensureAuth(signal);
+    } catch (error) {
+      // Token refresh happens before fetch(); the API request was not sent.
+      if (error instanceof Pax8ApiError) {
+        error.beforeDispatch = true;
+        throw error;
+      }
+      // Any other authentication failure also happened before dispatch.
+      const message = error instanceof Error ? error.message : "token request failed";
+      const wrapped = new Pax8ApiError("auth", "Pax8 authentication failed: " + message);
+      wrapped.beforeDispatch = true;
+      throw wrapped;
+    }
+    // The caller may have cancelled while the token was being refreshed.
+    if (signal?.aborted) throw abortedRequestError(method, path);
 
     let url = this.endpoint(path, apiVersion);
     if (params && Object.keys(params).length > 0) {
@@ -140,7 +173,12 @@ export class Pax8Client {
       "Content-Type": "application/json",
     };
 
+    // Do not attach the caller signal to a dispatched request. Aborting an
+    // in-flight write would hide whether Pax8 applied it, and would let the
+    // next queued update read the subscription before that outcome is known.
+    // The signal is checked before dispatch and during token refresh only.
     const options: RequestInit = { method, headers };
+    if (timeoutMs !== undefined) options.signal = AbortSignal.timeout(timeoutMs);
     if (body !== undefined) {
       options.body = JSON.stringify(body);
     }
@@ -157,7 +195,14 @@ export class Pax8Client {
     }
 
     if (!response.ok) {
-      const responseBody = await response.text();
+      let responseBody: string;
+      try {
+        responseBody = await response.text();
+      } catch {
+        // The status is already known even if the body cannot be read
+        // (for example, the timeout fired while the body was streaming).
+        responseBody = "";
+      }
       const retryAfter = response.headers.get("retry-after") ?? undefined;
       throw new Pax8ApiError(
         codeFromStatus(response.status),
@@ -199,9 +244,11 @@ export class Pax8Client {
   async put(
     path: string,
     body: unknown,
-    apiVersion: Pax8ApiVersion = "v1"
+    apiVersion: Pax8ApiVersion = "v1",
+    signal?: AbortSignal,
+    timeoutMs?: number
   ): Promise<unknown> {
-    return this.request("PUT", path, undefined, body, apiVersion);
+    return this.request("PUT", path, undefined, body, apiVersion, signal, timeoutMs);
   }
 
   async patch(path: string, body: unknown): Promise<unknown> {
@@ -211,6 +258,23 @@ export class Pax8Client {
   async delete(path: string): Promise<unknown> {
     return this.request("DELETE", path);
   }
+}
+
+/**
+ * True only for a `Pax8ApiError` whose code is `"aborted"`, which the client
+ * throws when the caller signal was aborted before a request was dispatched.
+ * Native `AbortError` or `TimeoutError` exceptions are not matched; the client
+ * wraps those in a `Pax8ApiError` with code `"network"`.
+ */
+export function isAbortError(error: unknown): boolean {
+  return error instanceof Pax8ApiError && error.code === "aborted";
+}
+
+function abortedRequestError(method: string, path: string): Pax8ApiError {
+  return new Pax8ApiError(
+    "aborted",
+    `Pax8 request ${method} /${path} was cancelled by the caller before it was sent.`
+  );
 }
 
 /**

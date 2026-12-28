@@ -50,7 +50,7 @@ export const orderTools: Tool[] = [
   {
     name: "pax8_orders_create",
     description:
-      "Create an order. Commits real billing unless isMock=true. Requires confirm=true to actually persist the order (not required when isMock=true, since that only validates). Set isMock=true to run Pax8 validation without writing the order. Each line item needs productId, quantity, billingTerm, and lineItemNumber (assigned from the array index when omitted). When the product requiresCommitment, pass commitmentTermId from pax8_products_dependencies. provisioningDetails is an array of {key, values}; a plain object is converted.",
+      "WRITE tool. Creates a new product purchase via POST /v1/orders. Use this when the company does not already subscribe to the product. To buy one more seat of an existing subscription, use pax8_subscriptions_update with increaseBy and confirm=true instead; Pax8 quantity changes are a subscription update, not an order line that references the old subscription. Commits real billing unless isMock=true. Requires confirm=true to actually persist the order (not required when isMock=true, since that only validates). Set isMock=true to run Pax8 validation without writing the order. Each line item needs productId, quantity, billingTerm, and lineItemNumber (assigned from the array index when omitted). When the product requiresCommitment, pass commitmentTermId from pax8_products_dependencies. provisioningDetails is an array of {key, values}; a plain object is converted.",
     inputSchema: {
       type: "object",
       properties: {
@@ -136,34 +136,14 @@ export async function handleOrderTool(
     }
 
     case "pax8_orders_create": {
-      const { companyId, lineItems, isMock, confirm } = args as {
-        companyId: string;
-        isMock?: boolean;
-        confirm?: boolean;
-        lineItems: Array<{
-          productId: string;
-          quantity: number;
-          billingTerm: string;
-          lineItemNumber?: number;
-          commitmentTermId?: string;
-          provisionStartDate?: string;
-          parentSubscriptionId?: string;
-          parentLineItemNumber?: number;
-          provisioningDetails?: unknown;
-        }>;
-      };
-
-      if (isMock !== true && confirm !== true) {
+      const planned = planOrderCreate(args);
+      if (!planned.ok) {
         return {
           content: [
             {
               type: "text",
               text: JSON.stringify({
-                error: {
-                  code: "validation",
-                  message:
-                    "Refusing to create. This commits real billing. Pass confirm=true after the user explicitly asked to place this order, or isMock=true to validate only.",
-                },
+                error: { code: "validation", message: planned.message },
               }),
             },
           ],
@@ -171,30 +151,9 @@ export async function handleOrderTool(
         };
       }
 
-      const body = {
-        companyId,
-        lineItems: lineItems.map((item, index) => ({
-          productId: item.productId,
-          quantity: item.quantity,
-          billingTerm: item.billingTerm,
-          lineItemNumber: item.lineItemNumber ?? index + 1,
-          ...(item.commitmentTermId ? { commitmentTermId: item.commitmentTermId } : {}),
-          ...(item.provisionStartDate ? { provisionStartDate: item.provisionStartDate } : {}),
-          ...(item.parentSubscriptionId
-            ? { parentSubscriptionId: item.parentSubscriptionId }
-            : {}),
-          ...(item.parentLineItemNumber !== undefined
-            ? { parentLineItemNumber: item.parentLineItemNumber }
-            : {}),
-          ...(item.provisioningDetails !== undefined
-            ? { provisioningDetails: normalizeProvisioning(item.provisioningDetails) }
-            : {}),
-        })),
-      };
-
       const params: Record<string, string> = {};
-      if (isMock === true) params.isMock = "true";
-      const order = await client.post("orders", body, params);
+      if (planned.order.isMock) params.isMock = "true";
+      const order = await client.post("orders", planned.order.body, params);
       return {
         content: [{ type: "text", text: JSON.stringify(order, null, 2) }],
       };
@@ -214,4 +173,133 @@ export function normalizeProvisioning(value: unknown): unknown {
     key,
     values: Array.isArray(raw) ? raw.map(String) : [String(raw)],
   }));
+}
+
+const ORDER_BILLING_TERMS = new Set([
+  "Monthly",
+  "Annual",
+  "2-Year",
+  "3-Year",
+  "One-Time",
+  "Trial",
+  "Activation",
+]);
+
+function isWholeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
+}
+
+/**
+ * An order create that passed validation before any Pax8 call: `confirm`
+ * was boolean true unless `isMock` was true, and every line item had a
+ * product id, a positive whole-number quantity, and a supported billing
+ * term.
+ *
+ * `body` is the JSON sent to `POST /v1/orders` (`companyId` and the
+ * validated `lineItems`, with `lineItemNumber` filled in). `isMock` is true
+ * when the caller asked for validation only, in which case the request adds
+ * `?isMock=true` and Pax8 does not store the order.
+ */
+export interface PlannedOrder {
+  body: {
+    companyId: string;
+    lineItems: Array<Record<string, unknown>>;
+  };
+  isMock: boolean;
+}
+
+/**
+ * Validate an order write before any Pax8 call.
+ * isMock=true is validation-only and does not require confirm.
+ */
+export function planOrderCreate(
+  args: Record<string, unknown>
+): { ok: true; order: PlannedOrder } | { ok: false; message: string } {
+  const isMock = args.isMock === true;
+  if (!isMock && args.confirm !== true) {
+    return {
+      ok: false,
+      message:
+        "Refusing to create an order. pax8_orders_create is a write tool and purchases products. Pass confirm=true only after the user explicitly asked to place this order. Pass isMock=true to validate without purchasing. To add seats to an existing subscription, use pax8_subscriptions_update with increaseBy instead.",
+    };
+  }
+
+  const companyId = args.companyId;
+  if (typeof companyId !== "string" || companyId.trim() === "") {
+    return { ok: false, message: "companyId is required." };
+  }
+  if (!Array.isArray(args.lineItems) || args.lineItems.length === 0) {
+    return { ok: false, message: "lineItems must contain at least one item." };
+  }
+
+  const lineItems: Array<Record<string, unknown>> = [];
+  for (let index = 0; index < args.lineItems.length; index++) {
+    const item = args.lineItems[index];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { ok: false, message: `lineItems[${index}] must be an object.` };
+    }
+    const row = item as Record<string, unknown>;
+    if (typeof row.productId !== "string" || row.productId.trim() === "") {
+      return { ok: false, message: `lineItems[${index}].productId is required.` };
+    }
+    if (!isWholeNumber(row.quantity) || row.quantity < 1) {
+      return {
+        ok: false,
+        message: `lineItems[${index}].quantity must be a positive whole number.`,
+      };
+    }
+    if (typeof row.billingTerm !== "string" || !ORDER_BILLING_TERMS.has(row.billingTerm)) {
+      return {
+        ok: false,
+        message: `lineItems[${index}].billingTerm must be one of Monthly, Annual, 2-Year, 3-Year, One-Time, Trial, Activation.`,
+      };
+    }
+
+    const lineItemNumber =
+      row.lineItemNumber === undefined ? index + 1 : row.lineItemNumber;
+    if (!isWholeNumber(lineItemNumber) || lineItemNumber < 1) {
+      return {
+        ok: false,
+        message: `lineItems[${index}].lineItemNumber must be a positive whole number.`,
+      };
+    }
+
+    const built: Record<string, unknown> = {
+      productId: row.productId,
+      quantity: row.quantity,
+      billingTerm: row.billingTerm,
+      lineItemNumber,
+    };
+
+    for (const key of ["commitmentTermId", "provisionStartDate", "parentSubscriptionId"]) {
+      if (row[key] !== undefined) {
+        if (typeof row[key] !== "string" || (row[key] as string).trim() === "") {
+          return { ok: false, message: `lineItems[${index}].${key} must be a string.` };
+        }
+        built[key] = row[key];
+      }
+    }
+    if (row.parentLineItemNumber !== undefined) {
+      if (!isWholeNumber(row.parentLineItemNumber) || row.parentLineItemNumber < 1) {
+        return {
+          ok: false,
+          message: `lineItems[${index}].parentLineItemNumber must be a positive whole number.`,
+        };
+      }
+      built.parentLineItemNumber = row.parentLineItemNumber;
+    }
+    if (row.provisioningDetails !== undefined) {
+      built.provisioningDetails = normalizeProvisioning(row.provisioningDetails);
+    }
+
+    lineItems.push(built);
+  }
+
+  return {
+    ok: true,
+    order: {
+      isMock,
+      body: { companyId, lineItems },
+    },
+  };
 }
