@@ -84,12 +84,24 @@ export class Pax8Client {
       );
     }
 
-    const data = (await response.json()) as {
-      access_token?: string;
-      expires_in?: number;
-    };
+    let data: { access_token?: unknown; expires_in?: unknown };
+    try {
+      const parsed: unknown = await response.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("token response is not an object");
+      }
+      data = parsed as { access_token?: unknown; expires_in?: unknown };
+    } catch {
+      // Malformed JSON or a non-object body: no token, and no API request
+      // was dispatched with it.
+      throw new Pax8ApiError(
+        "auth",
+        "Pax8 authentication returned a malformed token response",
+        { status: response.status }
+      );
+    }
 
-    if (!data.access_token) {
+    if (typeof data.access_token !== "string" || data.access_token === "") {
       throw new Pax8ApiError("auth", "Pax8 authentication returned no access token", {
         status: response.status,
       });
@@ -136,8 +148,15 @@ export class Pax8Client {
       token = await this.ensureAuth(signal);
     } catch (error) {
       // Token refresh happens before fetch(); the API request was not sent.
-      if (error instanceof Pax8ApiError) error.beforeDispatch = true;
-      throw error;
+      if (error instanceof Pax8ApiError) {
+        error.beforeDispatch = true;
+        throw error;
+      }
+      // Any other authentication failure also happened before dispatch.
+      const message = error instanceof Error ? error.message : "token request failed";
+      const wrapped = new Pax8ApiError("auth", "Pax8 authentication failed: " + message);
+      wrapped.beforeDispatch = true;
+      throw wrapped;
     }
     // The caller may have cancelled while the token was being refreshed.
     if (signal?.aborted) throw abortedRequestError(method, path);

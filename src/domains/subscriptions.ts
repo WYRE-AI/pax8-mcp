@@ -256,11 +256,13 @@ export async function handleSubscriptionTool(
       const subscription = await client.get(
         `subscriptions/${subscriptionId}`
       );
-      // A successful read reconciles any earlier update whose outcome was
-      // unconfirmed, so later updates to this subscription may proceed.
-      clearUnconfirmedWrite(currentTenant(), subscriptionId, readEpoch);
-      if (subscription && typeof subscription === "object") {
-        const lineageId = canonicalSubscriptionId((subscription as Record<string, unknown>).id);
+      // Only a well-formed subscription record reconciles an earlier update
+      // whose outcome was unconfirmed. An empty, null, non-object, or
+      // malformed 200 body (for example non-JSON text) does not prove the
+      // subscription was read, so it leaves the marker in place.
+      if (isSubscriptionRecord(subscription)) {
+        clearUnconfirmedWrite(currentTenant(), subscriptionId, readEpoch);
+        const lineageId = canonicalSubscriptionId(subscription.id);
         if (lineageId !== null) clearUnconfirmedWrite(currentTenant(), lineageId, readEpoch);
       }
 
@@ -507,6 +509,17 @@ export function canonicalSubscriptionId(value: unknown): string | null {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
     ? id
     : null;
+}
+
+/**
+ * True when a GET response is a subscription record: a non-null, non-array
+ * object whose id is a canonical subscription UUID.
+ */
+function isSubscriptionRecord(
+  value: unknown
+): value is Record<string, unknown> & { id: string } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return canonicalSubscriptionId((value as Record<string, unknown>).id) !== null;
 }
 
 function currentTenant(): string {

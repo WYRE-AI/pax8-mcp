@@ -1035,6 +1035,90 @@ describe("pax8_subscriptions_update", () => {
     expect(okB.isError).toBeUndefined();
   });
 
+
+  it("does not clear an unconfirmed-write marker when the GET returns an empty or malformed body", async () => {
+    let putCalls = 0;
+    let getBody: "empty" | "text" | "no-id" | "ok" = "ok";
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        putCalls += 1;
+        if (putCalls === 1) throw new TypeError("socket hang up");
+        return jsonResponse(activeSubscription(5));
+      }
+      if (String(url).includes("/subscriptions/" + SUB_ID) && getBody !== "ok") {
+        if (getBody === "empty") return new Response(null, { status: 204 });
+        if (getBody === "text") return new Response("<html>oops</html>", { status: 200 });
+        return jsonResponse({ quantity: 4, status: "Active" });
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+    const args = {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    };
+
+    const failed = await handleSubscriptionTool("pax8_subscriptions_update", args);
+    expect(JSON.parse(failed.content[0].text).error.code).toBe("unknown_outcome");
+
+    for (const body of ["empty", "text", "no-id"] as const) {
+      getBody = body;
+      await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID }).catch(() => undefined);
+      const blocked = await handleSubscriptionTool("pax8_subscriptions_update", args);
+      expect(blocked.isError).toBe(true);
+      expect(JSON.parse(blocked.content[0].text).error.code).toBe("unknown_outcome");
+    }
+    expect(putCalls).toBe(1);
+
+    getBody = "ok";
+    await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID });
+    const after = await handleSubscriptionTool("pax8_subscriptions_update", args);
+    expect(after.isError).toBeUndefined();
+    expect(putCalls).toBe(2);
+  });
+
+  it("does not fence a subscription when the token endpoint returns malformed JSON before the PUT", async () => {
+    let malformedSecondToken = false;
+    let tokenCalls = 0;
+    let putCalls = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) {
+        tokenCalls += 1;
+        if (malformedSecondToken && tokenCalls === 2) {
+          return new Response("{not json", { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return jsonResponse({ access_token: "test-token", expires_in: 0, token_type: "Bearer" });
+      }
+      if (init?.method === "PUT") {
+        putCalls += 1;
+        return jsonResponse(activeSubscription(5));
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+    const args = {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    };
+
+    malformedSecondToken = true;
+    await expect(handleSubscriptionTool("pax8_subscriptions_update", args)).rejects.toThrow(
+      /malformed token response/
+    );
+    expect(tokenCalls).toBe(2);
+    expect(putCalls).toBe(0);
+
+    malformedSecondToken = false;
+    const retry = await handleSubscriptionTool("pax8_subscriptions_update", args);
+    expect(retry.isError).toBeUndefined();
+    expect(putCalls).toBe(1);
+  });
+
 });
 
 describe("normalizeProvisioning", () => {
