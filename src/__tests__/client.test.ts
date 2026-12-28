@@ -1,10 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   getClient,
   getCredentials,
   runWithCredentials,
   Pax8Client,
+  PAX8_DEFAULT_AUDIENCE,
+  PAX8_DEFAULT_TOKEN_URL,
 } from '../utils/client.js';
+import { Pax8ApiError } from '../utils/errors.js';
 
 const ENV_KEYS = ['PAX8_CLIENT_ID', 'PAX8_CLIENT_SECRET'] as const;
 const saved: Record<string, string | undefined> = {};
@@ -149,5 +152,58 @@ describe('getClient', () => {
     expect(clientA).not.toBe(clientB);
     expect(clientA).toBeInstanceOf(Pax8Client);
     expect(clientB).toBeInstanceOf(Pax8Client);
+  });
+});
+
+describe('authenticate', () => {
+  const savedFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = savedFetch;
+    delete process.env.PAX8_TOKEN_URL;
+    delete process.env.PAX8_AUDIENCE;
+  });
+
+  it('posts client credentials to the documented partner token endpoint', async () => {
+    const seen: { url?: string; body?: string } = {};
+    globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      seen.url = String(input);
+      seen.body = String(init?.body ?? '');
+      return new Response(
+        JSON.stringify({ access_token: 'token-value-not-logged', expires_in: 3600, token_type: 'Bearer' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const client = new Pax8Client({ clientId: 'client-1', clientSecret: 'secret-1' });
+    await client.authenticate();
+
+    expect(seen.url).toBe(PAX8_DEFAULT_TOKEN_URL);
+    expect(JSON.parse(seen.body ?? '{}')).toEqual({
+      client_id: 'client-1',
+      client_secret: 'secret-1',
+      audience: PAX8_DEFAULT_AUDIENCE,
+      grant_type: 'client_credentials',
+    });
+  });
+
+  it('redacts echoed secrets from an auth failure', async () => {
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ error: 'access_denied', client_secret: 'secret-1', access_token: 'leaked' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const client = new Pax8Client({ clientId: 'client-1', clientSecret: 'secret-1' });
+    await expect(client.authenticate()).rejects.toBeInstanceOf(Pax8ApiError);
+    try {
+      await client.authenticate();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      expect(message).not.toContain('secret-1');
+      expect(message).not.toContain('leaked');
+      expect(message).toContain('auth');
+    }
   });
 });

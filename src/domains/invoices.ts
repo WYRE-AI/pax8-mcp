@@ -4,6 +4,7 @@
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { getClient } from "../utils/client.js";
+import { assignParam, pageParams } from "../utils/paging.js";
 
 /**
  * Invoice domain tool definitions
@@ -12,7 +13,7 @@ export const invoiceTools: Tool[] = [
   {
     name: "pax8_invoices_list",
     description:
-      "List invoices in Pax8 with pagination. Optionally filter by company, date range, or status. Returns invoice details including total, status, and dates.",
+      "List partner invoices. Filter by company, status, exact invoiceDate, or invoiceDateRangeStart/End (invoiceDateStart/End are accepted aliases), plus dueDate, total, balance, and carriedBalance.",
     inputSchema: {
       type: "object",
       properties: {
@@ -28,19 +29,27 @@ export const invoiceTools: Tool[] = [
           type: "string",
           description: "Filter by company ID (UUID)",
         },
-        invoiceDateStart: {
+        invoiceDate: {
           type: "string",
-          description:
-            "Filter invoices from this date (ISO 8601 format, e.g., '2024-01-01')",
+          description: "Exact invoice date (yyyy-MM-dd)",
         },
-        invoiceDateEnd: {
+        invoiceDateRangeStart: {
           type: "string",
-          description:
-            "Filter invoices until this date (ISO 8601 format, e.g., '2024-12-31')",
+          description: "Inclusive range start (yyyy-MM-dd). invoiceDateStart is an alias.",
         },
+        invoiceDateRangeEnd: {
+          type: "string",
+          description: "Inclusive range end (yyyy-MM-dd). invoiceDateEnd is an alias.",
+        },
+        invoiceDateStart: { type: "string", description: "Alias of invoiceDateRangeStart" },
+        invoiceDateEnd: { type: "string", description: "Alias of invoiceDateRangeEnd" },
+        dueDate: { type: "string", description: "Exact due date (yyyy-MM-dd)" },
+        total: { type: "number" },
+        balance: { type: "number" },
+        carriedBalance: { type: "number" },
         status: {
           type: "string",
-          enum: ["Unpaid", "Paid", "Void", "Carried"],
+          enum: ["Unpaid", "Paid", "Void", "Carried", "Nothing Due", "Credited"],
           description: "Filter by invoice status",
         },
         sort: {
@@ -89,6 +98,23 @@ export const invoiceTools: Tool[] = [
       required: ["invoiceId"],
     },
   },
+  {
+    name: "pax8_invoices_draft_items",
+    description:
+      "List draft invoice items before they are finalized (GET /invoices/draftItems). monthOffset 0 is the upcoming invoice. This is a snapshot, not the invoice Pax8 will issue, and it excludes usage billed in arrears.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        page: { type: "number" },
+        size: { type: "number" },
+        companyId: { type: "string" },
+        monthOffset: {
+          type: "number",
+          description: "Months ahead of the current billing month. 0 is the next invoice.",
+        },
+      },
+    },
+  },
 ];
 
 /**
@@ -102,31 +128,48 @@ export async function handleInvoiceTool(
 
   switch (name) {
     case "pax8_invoices_list": {
-      const params: Record<string, string> = {};
       const {
         page,
         size,
         companyId,
+        invoiceDate,
+        invoiceDateRangeStart,
+        invoiceDateRangeEnd,
         invoiceDateStart,
         invoiceDateEnd,
+        dueDate,
+        total,
+        balance,
+        carriedBalance,
         status,
         sort,
       } = args as {
         page?: number;
         size?: number;
         companyId?: string;
+        invoiceDate?: string;
+        invoiceDateRangeStart?: string;
+        invoiceDateRangeEnd?: string;
         invoiceDateStart?: string;
         invoiceDateEnd?: string;
+        dueDate?: string;
+        total?: number;
+        balance?: number;
+        carriedBalance?: number;
         status?: string;
         sort?: string;
       };
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-      if (companyId) params.companyId = companyId;
-      if (invoiceDateStart) params.invoiceDateStart = invoiceDateStart;
-      if (invoiceDateEnd) params.invoiceDateEnd = invoiceDateEnd;
-      if (status) params.status = status;
-      if (sort) params.sort = sort;
+      const params = pageParams(page, size);
+      assignParam(params, "companyId", companyId);
+      assignParam(params, "invoiceDate", invoiceDate);
+      assignParam(params, "invoiceDateRangeStart", invoiceDateRangeStart || invoiceDateStart);
+      assignParam(params, "invoiceDateRangeEnd", invoiceDateRangeEnd || invoiceDateEnd);
+      assignParam(params, "dueDate", dueDate);
+      assignParam(params, "total", total);
+      assignParam(params, "balance", balance);
+      assignParam(params, "carriedBalance", carriedBalance);
+      assignParam(params, "status", status);
+      assignParam(params, "sort", sort);
 
       const response = await client.get("invoices", params);
       return {
@@ -148,16 +191,32 @@ export async function handleInvoiceTool(
         page?: number;
         size?: number;
       };
-      const params: Record<string, string> = {};
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-
       const response = await client.get(
         `invoices/${invoiceId}/items`,
-        params
+        pageParams(page, size)
       );
       return {
         content: [{ type: "text", text: JSON.stringify(response, null, 2) }],
+      };
+    }
+
+    case "pax8_invoices_draft_items": {
+      const { page, size, companyId, monthOffset } = args as {
+        page?: number;
+        size?: number;
+        companyId?: string;
+        monthOffset?: number;
+      };
+      const params = pageParams(page, size);
+      assignParam(params, "companyId", companyId);
+      assignParam(params, "monthOffset", monthOffset);
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(await client.get("invoices/draftItems", params), null, 2),
+          },
+        ],
       };
     }
 

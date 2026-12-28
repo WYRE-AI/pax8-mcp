@@ -7,13 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Fail-closed S2S authentication for HTTP `/mcp` (CWE-306).** HTTP startup refuses an empty or placeholder `CONDUIT_S2S_SECRET`. `MCP_ALLOW_INSECURE_DEV=1` permits only an empty secret as an exception and never bypasses placeholders. In that bypass, `/mcp` requires a loopback `Host` and, if present, a loopback HTTP(S) `Origin`.
+- Upgrade busybox in the container image to 1.38.0-r13 or later (`apk upgrade --no-cache busybox busybox-binsh` in the runtime stage). This clears CVE-2026-124747 (high), CVE-2026-38753 and CVE-2026-38755 (medium), and CVE-2025-60876 (low), which the `node:26-alpine` base still ships as busybox 1.38.0-r9.
+
+### Added
+
+- `docker-compose.yml` publishes the `pax8-mcp` service on loopback with a health check. `/health` reports whether S2S enforcement is active via `s2sEnforced`.
+- **Fleet HTTP and CI alignment.** `POST /mcp` verifies `X-Gateway-S2S` when `CONDUIT_S2S_SECRET` is set (see Security above for empty secrets). `.github/workflows/ci.yml` typechecks, lints, tests, and builds on Node 20 and 22. The release workflow calls `WYRE-AI/reusable-workflows` and publishes `ghcr.io/wyre-ai/pax8-mcp`. Container App deploy stays disabled, matching the rest of the fleet. Image labels and `server.json` now point at `WYRE-AI`.
+- **Full tool catalog plus Conduit grant aliases.** `tools/list` returns every tool. The seven hyphenated grant names (`pax8-list-companies`, `pax8-list-products`, `pax8-lookup-product`, `pax8-get-product-by-uuid`, `pax8-list-subscriptions`, `pax8-list-orders`, `pax8-list-invoices`) call the same handlers as the `pax8_*` tools.
+- **Partner API coverage beyond list/get.** Company filters and name scan, contact create, company update, product dependencies, company-specific buy rates (partner cost, suggested retail, margin), subscription history and confirmed cancel, per-day usage lines, order `isMock` validation, invoice draft items, and v2 quote list/get/create/line-items. API failures use a stable `code` (`auth`, `not_found`, `rate_limited`, `validation`, `upstream`, `network`, `config`) and redacted messages.
+
 ### Fixed
 
+- **Sessions could not see granted Pax8 tools.** `tools/list` previously returned only `pax8_navigate` until a domain was chosen, and that choice lived in module state shared by every HTTP request. Remote clients that do not apply `tools/list_changed` (including Conduit) therefore saw none of the granted tools.
+- **Wrong Partner API paths and query names.** Provisioning details now call `/products/{id}/provision-details`. Product search uses `search` (the old `name` argument is mapped). Invoice date filters use `invoiceDateRangeStart` / `invoiceDateRangeEnd`. List calls send `page` and `size` (default 50, max 200). Subscription status `PendingAutomatic` is sent as `PendingAutomated`.
+- **Token request matches current partner docs.** Default token URL is `https://api.pax8.com/v1/token` with audience `https://api.pax8.com`. Override with `PAX8_TOKEN_URL` and `PAX8_AUDIENCE` for a legacy login host.
 - **MCP Registry publish rejected the server description** (422: `expected length <= 100`). Shortened the `server.json` description from 104 bytes to 92 so the `Publish to MCP Registry` release job passes validation. Same wording, no functional change.
 
 ### Added
 
-- **Confirmed write tools for buying seats and placing orders.** `pax8_subscriptions_update` is the path for adding seats to an existing subscription (`PUT /v1/subscriptions/{id}`): pass `increaseBy` (use `1` to buy one more seat) and `confirm: true`. The server reads the current quantity and sends the new total. A lower quantity is refused unless `allowDecrease: true`. `pax8_orders_create` places a new product purchase (`POST /v1/orders`) and also requires `confirm: true`, except `isMock: true`, which only validates. Order lines include Pax8's required `lineItemNumber`. Neither tool changes price, and neither cancels a subscription.
+- **Confirmed write tools for buying seats and placing orders.** `pax8_subscriptions_update` is the path for adding seats to an existing subscription (`PUT /v1/subscriptions/{id}`): pass `increaseBy` (use `1` to buy one more seat), `confirm: true`, and `expectedQuantity` set to the seat count observed before deciding to buy. The server reads the current quantity and sends the new total. `increaseBy` requires `expectedQuantity`, and a supplied `expectedQuantity` is checked for every update shape, including billing-term, start-date, and price changes. Updates to the same subscription are serialized within one server process. A lower quantity is refused unless `allowDecrease: true`. `pax8_orders_create` places a new product purchase (`POST /v1/orders`) and also requires `confirm: true`, except `isMock: true`, which only validates. Order lines include Pax8's required `lineItemNumber`. A price change through `pax8_subscriptions_update` stays available and now requires `confirm: true`. Neither tool cancels a subscription.
 
 - **Interactive subscription card via MCP Apps (SEP-1865).** `pax8_subscriptions_get`
   results now render as an interactive card in MCP Apps hosts (Claude
@@ -103,3 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (HTTP 500) instead of rethrowing, so a single failing request can no longer
   crash the container via the global `unhandledRejection` handler. Non-`POST`
   requests to `/mcp` now return HTTP 405 (stateless mode is POST-only).
+
+### Changed
+
+- The image now defaults to `AUTH_MODE=gateway`. Gateway mode returns 401 when either Pax8 credential header is missing and no longer falls back to `PAX8_*` environment variables.
+- HTTP honors `MCP_HTTP_HOST` only with a configured secret. Without one, `MCP_ALLOW_INSECURE_DEV=1` forces the bind address to `127.0.0.1`.
+- `startHttpTransport` now returns the `HttpServer`.
+- Release images are now signed with cosign keyless signing (Sigstore, GitHub OIDC), by digest. The release workflow pin moves to `WYRE-AI/reusable-workflows@4c8ca03`, and the caller grants `actions: read` where it was missing. See "Verifying the image" in the README.
+

@@ -50,15 +50,34 @@ describe("planSubscriptionUpdate", () => {
     if (!refused.ok) expect(refused.message).toMatch(/confirm=true/);
   });
 
-  it("refuses price changes", () => {
+  it("keeps confirmed price changes from main and rejects an invalid price", () => {
+    const planned = planSubscriptionUpdate({
+      subscriptionId: SUB_ID,
+      confirm: true,
+      price: 10,
+    });
+    expect(planned.ok).toBe(true);
+    if (planned.ok) expect(planned.plan.extra).toEqual({ price: 10 });
+    expect(
+      planSubscriptionUpdate({
+        subscriptionId: SUB_ID,
+        confirm: true,
+        price: -1,
+      }).ok
+    ).toBe(false);
+    expect(
+      planSubscriptionUpdate({ subscriptionId: SUB_ID, price: 10 }).ok
+    ).toBe(false);
+  });
+
+  it("requires expectedQuantity when increaseBy is used", () => {
     const refused = planSubscriptionUpdate({
       subscriptionId: SUB_ID,
       confirm: true,
       increaseBy: 1,
-      price: 10,
     });
     expect(refused.ok).toBe(false);
-    if (!refused.ok) expect(refused.message).toMatch(/price/);
+    if (!refused.ok) expect(refused.message).toMatch(/expectedQuantity/);
   });
 
   it("refuses increaseBy and quantity together", () => {
@@ -140,12 +159,16 @@ describe("planSubscriptionUpdate", () => {
 
 describe("subscriptionUpdateBody", () => {
   const plan = (overrides: Record<string, unknown> = {}) => {
-    const planned = planSubscriptionUpdate({
+    const args: Record<string, unknown> = {
       subscriptionId: SUB_ID,
       confirm: true,
       increaseBy: 1,
       ...overrides,
-    });
+    };
+    if (args.increaseBy !== undefined && args.expectedQuantity === undefined) {
+      args.expectedQuantity = 4;
+    }
+    const planned = planSubscriptionUpdate(args);
     if (!planned.ok) throw new Error(planned.message);
     return planned.plan;
   };
@@ -217,6 +240,30 @@ describe("subscriptionUpdateBody", () => {
     expect(update).toEqual({ ok: true, body: { billingTerm: "Annual" } });
   });
 
+  it("checks expectedQuantity on a term-only update", () => {
+    const mismatch = subscriptionUpdateBody(
+      activeSubscription(5),
+      plan({ increaseBy: undefined, billingTerm: "Annual", expectedQuantity: 4 })
+    );
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.message).toMatch(/Current quantity is 5, not the expected 4/);
+    }
+
+    const match = subscriptionUpdateBody(
+      activeSubscription(4),
+      plan({ increaseBy: undefined, billingTerm: "Annual", expectedQuantity: 4 })
+    );
+    expect(match).toEqual({ ok: true, body: { billingTerm: "Annual" } });
+
+    const missing = subscriptionUpdateBody(
+      { id: SUB_ID, status: "Active", startDate: "2020-01-01T00:00:00.000Z" },
+      plan({ increaseBy: undefined, startDate: "2027-01-01", expectedQuantity: 4 })
+    );
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.message).toMatch(/missing or not a number/);
+  });
+
   it("reports an unchanged quantity instead of calling Pax8", () => {
     const update = subscriptionUpdateBody(
       activeSubscription(4),
@@ -253,6 +300,7 @@ describe("pax8_subscriptions_update", () => {
       subscriptionId: SUB_ID,
       confirm: true,
       increaseBy: 1,
+      expectedQuantity: 4,
     });
 
     expect(result.isError).toBeUndefined();
@@ -332,8 +380,77 @@ describe("pax8_subscriptions_update", () => {
         subscriptionId: SUB_ID,
         confirm: true,
         increaseBy: 1,
+        expectedQuantity: 2,
       })
     ).rejects.toThrow(/PUT \/subscriptions\/.*\(422\)/);
+  });
+
+  it("does not PUT a term-only update when expectedQuantity differs", async () => {
+    fetchMock
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(jsonResponse(activeSubscription(5)));
+
+    const result = await handleSubscriptionTool("pax8_subscriptions_update", {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      billingTerm: "Annual",
+      expectedQuantity: 4,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(
+      /Current quantity is 5, not the expected 4/
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a retried increaseBy after the first purchase committed", async () => {
+    fetchMock
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(jsonResponse(activeSubscription(5)));
+
+    const result = await handleSubscriptionTool("pax8_subscriptions_update", {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("serializes concurrent increases on the same subscription", async () => {
+    let quantity = 4;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        quantity = JSON.parse(String(init.body)).quantity;
+        return jsonResponse(activeSubscription(quantity));
+      }
+      const seen = quantity;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return jsonResponse(activeSubscription(seen));
+    });
+
+    await Promise.all([
+      handleSubscriptionTool("pax8_subscriptions_update", {
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+      }),
+      handleSubscriptionTool("pax8_subscriptions_update", {
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+      }),
+    ]);
+
+    const puts = fetchMock.mock.calls.filter((c) => c[1]?.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(quantity).toBe(5);
   });
 });
 

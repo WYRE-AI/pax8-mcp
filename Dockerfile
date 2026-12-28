@@ -24,6 +24,10 @@ RUN npm run build
 # Production stage
 FROM node:26-alpine AS production
 
+# Pull patched busybox (1.38.0-r13+) for CVE-2026-124747, CVE-2026-38753,
+# CVE-2026-38755 and CVE-2025-60876; the node:26-alpine base still ships 1.38.0-r9
+RUN apk upgrade --no-cache busybox busybox-binsh
+
 # Create a non-root user for security
 RUN addgroup -g 1001 -S pax8 && \
     adduser -S pax8 -u 1001 -G pax8
@@ -52,15 +56,17 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
 
-# Set environment variables
+# Bind every interface inside the container. Host publish is loopback in
+# docker-compose. Startup refuses to listen without a real CONDUIT_S2S_SECRET
+# (a known placeholder is refused too). 0.0.0.0 is honored only because that
+# secret is required. Gateway mode never falls back to image env credentials.
 ENV NODE_ENV=production
 ENV LOG_LEVEL=info
 ENV LOG_FORMAT=json
 ENV MCP_TRANSPORT=http
 ENV MCP_HTTP_PORT=8080
 ENV MCP_HTTP_HOST=0.0.0.0
-# Default to env mode for backward compatibility; set to 'gateway' for hosted deployment
-ENV AUTH_MODE=env
+ENV AUTH_MODE=gateway
 
 # Define volume for logs
 VOLUME ["/app/logs"]
@@ -82,9 +88,9 @@ LABEL org.opencontainers.image.description="Model Context Protocol server for Pa
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.created="${BUILD_DATE}"
 LABEL org.opencontainers.image.revision="${COMMIT_SHA}"
-LABEL org.opencontainers.image.source="https://github.com/wyre-technology/pax8-mcp"
-LABEL org.opencontainers.image.documentation="https://github.com/wyre-technology/pax8-mcp/blob/main/README.md"
-LABEL org.opencontainers.image.url="https://github.com/wyre-technology/pax8-mcp/pkgs/container/pax8-mcp"
-LABEL org.opencontainers.image.vendor="Wyre Technology"
+LABEL org.opencontainers.image.source="https://github.com/WYRE-AI/pax8-mcp"
+LABEL org.opencontainers.image.documentation="https://github.com/WYRE-AI/pax8-mcp/blob/main/README.md"
+LABEL org.opencontainers.image.url="https://github.com/WYRE-AI/pax8-mcp/pkgs/container/pax8-mcp"
+LABEL org.opencontainers.image.vendor="WYRE AI"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
-LABEL io.modelcontextprotocol.server.name="io.github.wyre-technology/pax8-mcp"
+LABEL io.modelcontextprotocol.server.name="io.github.WYRE-AI/pax8-mcp"

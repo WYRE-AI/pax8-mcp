@@ -5,6 +5,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { buildSubscriptionCard, SUBSCRIPTION_CARD_META } from "../card.builder.js";
 import { getClient } from "../utils/client.js";
+import { assignParam, pageParams } from "../utils/paging.js";
 
 /**
  * Subscription domain tool definitions
@@ -35,8 +36,25 @@ export const subscriptionTools: Tool[] = [
         },
         status: {
           type: "string",
-          enum: ["Active", "Cancelled", "PendingManual", "PendingAutomatic", "PendingCancel", "WaitingForDetails", "Trial", "Converted", "PendingActivation"],
-          description: "Filter by subscription status",
+          enum: [
+            "Active",
+            "Cancelled",
+            "PendingManual",
+            "PendingAutomated",
+            "PendingCancel",
+            "WaitingForDetails",
+            "Trial",
+            "Converted",
+            "PendingActivation",
+            "Activated",
+          ],
+          description:
+            "Filter by subscription status. PendingAutomatic is accepted and sent as PendingAutomated.",
+        },
+        billingTerm: {
+          type: "string",
+          enum: ["Monthly", "Annual", "2-Year", "3-Year", "One-Time", "Trial", "Activation"],
+          description: "Filter by billing term",
         },
         sort: {
           type: "string",
@@ -65,7 +83,7 @@ export const subscriptionTools: Tool[] = [
   {
     name: "pax8_subscriptions_update",
     description:
-      "WRITE tool. Buys more seats on a subscription the company already has, via PUT https://api.pax8.com/v1/subscriptions/{subscriptionId}. This is the path for m365-provisioning-bot \"Purchased\": pass increaseBy=1 and confirm=true. The server reads the current quantity and sends quantity = current + increaseBy. Do not use pax8_orders_create to add a seat to an existing subscription. confirm must be boolean true or nothing is sent. A lower quantity is refused unless allowDecrease=true, and only when the user explicitly asked to remove seats. Quantity 0 is refused (this does not cancel). Pax8 does not support this call for subscriptions that have not started yet, or that are Cancelled or PendingCancel. At least one of increaseBy, quantity, billingTerm, or startDate is required. Does not change price.",
+      "WRITE tool. Buys more seats on a subscription the company already has, via PUT https://api.pax8.com/v1/subscriptions/{subscriptionId}. This is the path for m365-provisioning-bot \"Purchased\": pass increaseBy=1, confirm=true, and expectedQuantity set to the seat count observed before deciding to buy. The server reads the current quantity and sends quantity = current + increaseBy. Do not use pax8_orders_create to add a seat to an existing subscription. confirm must be boolean true or nothing is sent. A lower quantity is refused unless allowDecrease=true, and only when the user explicitly asked to remove seats. Quantity 0 is refused (this does not cancel). Pax8 does not support this call for subscriptions that have not started yet, or that are Cancelled or PendingCancel. increaseBy requires expectedQuantity; a retry whose freshly read quantity differs from expectedQuantity is refused. expectedQuantity, when given, is checked for every update, including billing-term, start-date, and price changes. At least one of increaseBy, quantity, billingTerm, startDate, or price is required. Price changes are also confirmed writes.",
     inputSchema: {
       type: "object",
       properties: {
@@ -86,7 +104,7 @@ export const subscriptionTools: Tool[] = [
         expectedQuantity: {
           type: "number",
           description:
-            "Optional whole number of seats expected as the current quantity. The update is refused when the freshly read quantity does not match.",
+            "Whole number of seats expected as the current quantity. Required with increaseBy. The update is refused when the freshly read quantity does not match, for any update shape.",
         },
         quantity: {
           type: "number",
@@ -108,6 +126,10 @@ export const subscriptionTools: Tool[] = [
           description:
             "New start date for the subscription change (ISO 8601 format). Pax8 rejects updates when the subscription start is still in the future.",
         },
+        price: {
+          type: "number",
+          description: "New unit price",
+        },
       },
       required: ["subscriptionId", "confirm"],
     },
@@ -124,8 +146,57 @@ export const subscriptionTools: Tool[] = [
           description:
             "The subscription ID to get usage for (required)",
         },
+        page: { type: "number", description: "Page number (0-indexed)" },
+        size: { type: "number", description: "Page size (default 50, max 200)" },
       },
       required: ["subscriptionId"],
+    },
+  },
+  {
+    name: "pax8_subscriptions_history",
+    description:
+      "List every record in a subscription lineage, newest first (GET /subscriptions/{id}/history). Pass the original subscription id returned by list or get. Use this when quantity, price, or term changed and the current record is not enough.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        subscriptionId: {
+          type: "string",
+          description: "Original subscription id for the lineage",
+        },
+      },
+      required: ["subscriptionId"],
+    },
+  },
+  {
+    name: "pax8_subscriptions_cancel",
+    description:
+      "Cancel a subscription (DELETE /subscriptions/{id}). Requires confirm=true. This stops billing for that subscription at Pax8; it does not remove the customer from the vendor portal by itself.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        subscriptionId: { type: "string" },
+        confirm: {
+          type: "boolean",
+          description: "Must be true. Refuses to cancel otherwise.",
+        },
+      },
+      required: ["subscriptionId", "confirm"],
+    },
+  },
+  {
+    name: "pax8_subscriptions_usage_lines",
+    description:
+      "List usage lines for one usage summary on one calendar day (GET /usage-summaries/{id}/usage-lines). usageDate is a single day, not a range. Includes quantity, currentCharges, partnerTotal, and currentProfit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        usageSummaryId: { type: "string" },
+        usageDate: { type: "string", description: "yyyy-MM-dd" },
+        productId: { type: "string" },
+        page: { type: "number" },
+        size: { type: "number" },
+      },
+      required: ["usageSummaryId", "usageDate"],
     },
   },
 ];
@@ -141,21 +212,26 @@ export async function handleSubscriptionTool(
 
   switch (name) {
     case "pax8_subscriptions_list": {
-      const params: Record<string, string> = {};
-      const { page, size, companyId, productId, status, sort } = args as {
-        page?: number;
-        size?: number;
+      const params = pageParams(
+        (args as { page?: number }).page,
+        (args as { size?: number }).size
+      );
+      const { companyId, productId, status, billingTerm, sort } = args as {
         companyId?: string;
         productId?: string;
         status?: string;
+        billingTerm?: string;
         sort?: string;
       };
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-      if (companyId) params.companyId = companyId;
-      if (productId) params.productId = productId;
-      if (status) params.status = status;
-      if (sort) params.sort = sort;
+      assignParam(params, "companyId", companyId);
+      assignParam(params, "productId", productId);
+      assignParam(
+        params,
+        "status",
+        status === "PendingAutomatic" ? "PendingAutomated" : status
+      );
+      assignParam(params, "billingTerm", billingTerm);
+      assignParam(params, "sort", sort);
 
       const response = await client.get("subscriptions", params);
       return {
@@ -197,30 +273,117 @@ export async function handleSubscriptionTool(
       const planned = planSubscriptionUpdate(args);
       if (!planned.ok) return toolError(planned.message);
 
-      const current = await client.get(
-        `subscriptions/${planned.plan.subscriptionId}`
-      );
-      const update = subscriptionUpdateBody(current, planned.plan);
-      if (!update.ok) return toolError(update.message);
+      return withSubscriptionLock(planned.plan.subscriptionId, async () => {
+        const current = await client.get(
+          `subscriptions/${planned.plan.subscriptionId}`
+        );
+        const update = subscriptionUpdateBody(current, planned.plan);
+        if (!update.ok) return toolError(update.message);
 
-      const subscription = await client.put(
-        `subscriptions/${planned.plan.subscriptionId}`,
-        update.body
+        const subscription = await client.put(
+          `subscriptions/${planned.plan.subscriptionId}`,
+          update.body
+        );
+        return {
+          content: [
+            { type: "text", text: JSON.stringify(subscription, null, 2) },
+          ],
+        };
+      });
+    }
+
+    case "pax8_subscriptions_usage": {
+      const { subscriptionId, page, size } = args as {
+        subscriptionId: string;
+        page?: number;
+        size?: number;
+      };
+      const usage = await client.get(
+        `subscriptions/${subscriptionId}/usage-summaries`,
+        pageParams(page, size)
       );
       return {
+        content: [{ type: "text", text: JSON.stringify(usage, null, 2) }],
+      };
+    }
+
+    case "pax8_subscriptions_history": {
+      const { subscriptionId } = args as { subscriptionId: string };
+      return {
         content: [
-          { type: "text", text: JSON.stringify(subscription, null, 2) },
+          {
+            type: "text",
+            text: JSON.stringify(
+              await client.get(`subscriptions/${subscriptionId}/history`),
+              null,
+              2
+            ),
+          },
         ],
       };
     }
 
-    case "pax8_subscriptions_usage": {
-      const { subscriptionId } = args as { subscriptionId: string };
-      const usage = await client.get(
-        `subscriptions/${subscriptionId}/usage-summaries`
-      );
+    case "pax8_subscriptions_cancel": {
+      const { subscriptionId, confirm } = args as {
+        subscriptionId: string;
+        confirm?: boolean;
+      };
+      if (confirm !== true) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                error: {
+                  code: "validation",
+                  message:
+                    "Refusing to cancel. Pass confirm=true after the user explicitly asked to cancel this subscription.",
+                },
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
       return {
-        content: [{ type: "text", text: JSON.stringify(usage, null, 2) }],
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              await client.delete(`subscriptions/${subscriptionId}`),
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+
+    case "pax8_subscriptions_usage_lines": {
+      const { usageSummaryId, usageDate, productId, page, size } = args as {
+        usageSummaryId: string;
+        usageDate: string;
+        productId?: string;
+        page?: number;
+        size?: number;
+      };
+      const params = pageParams(page, size);
+      assignParam(params, "usageDate", usageDate);
+      assignParam(params, "productId", productId);
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              await client.get(
+                `usage-summaries/${usageSummaryId}/usage-lines`,
+                params
+              ),
+              null,
+              2
+            ),
+          },
+        ],
       };
     }
 
@@ -243,6 +406,34 @@ const BILLING_TERMS = new Set([
   "Trial",
   "Activation",
 ]);
+
+/**
+ * Per-subscription queue so two updates to the same subscription handled by
+ * this process cannot both read the same quantity and write the same total.
+ * Calls for different subscriptions run independently. This does not
+ * coordinate across separate server processes.
+ */
+const subscriptionQueues = new Map<string, Promise<unknown>>();
+
+export async function withSubscriptionLock<T>(
+  subscriptionId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const previous = subscriptionQueues.get(subscriptionId) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  );
+  subscriptionQueues.set(subscriptionId, settled);
+  try {
+    return await run;
+  } finally {
+    if (subscriptionQueues.get(subscriptionId) === settled) {
+      subscriptionQueues.delete(subscriptionId);
+    }
+  }
+}
 
 const NON_UPDATABLE_STATUSES = new Set(["Cancelled", "PendingCancel"]);
 
@@ -287,13 +478,6 @@ export function planSubscriptionUpdate(
         "Refusing to update a subscription. pax8_subscriptions_update is a write tool and changes billed seats. Pass confirm=true only after the user explicitly asked to buy or change this subscription.",
     };
   }
-  if (args.price !== undefined) {
-    return {
-      ok: false,
-      message:
-        "Refusing to change price. pax8_subscriptions_update does not send price. Omit price and pass the seat or term change you want.",
-    };
-  }
 
   const hasIncrease = args.increaseBy !== undefined;
   const hasQuantity = args.quantity !== undefined;
@@ -329,6 +513,13 @@ export function planSubscriptionUpdate(
   }
 
   let expectedQuantity: number | undefined;
+  if (hasIncrease && args.expectedQuantity === undefined) {
+    return {
+      ok: false,
+      message:
+        "increaseBy requires expectedQuantity: the seat count you observed before deciding to buy. A repeated increaseBy call would otherwise buy another billed seat. Nothing was changed.",
+    };
+  }
   if (args.expectedQuantity !== undefined) {
     if (!isWholeNumber(args.expectedQuantity) || args.expectedQuantity < 0) {
       return {
@@ -350,6 +541,16 @@ export function planSubscriptionUpdate(
     }
     extra.billingTerm = args.billingTerm;
   }
+  if (args.price !== undefined) {
+    if (
+      typeof args.price !== "number" ||
+      !Number.isFinite(args.price) ||
+      args.price < 0
+    ) {
+      return { ok: false, message: "price must be a number of at least 0." };
+    }
+    extra.price = args.price;
+  }
   if (args.startDate !== undefined) {
     if (typeof args.startDate !== "string" || args.startDate.trim() === "") {
       return {
@@ -368,7 +569,7 @@ export function planSubscriptionUpdate(
     return {
       ok: false,
       message:
-        "Nothing to update. Pass increaseBy (preferred when buying seats), quantity, billingTerm, or startDate.",
+        "Nothing to update. Pass increaseBy (preferred when buying seats), quantity, billingTerm, startDate, or price.",
     };
   }
 
@@ -423,6 +624,25 @@ export function subscriptionUpdateBody(
 
   const body: Record<string, unknown> = { ...plan.extra };
 
+  // expectedQuantity is a precondition on every update shape, including
+  // billing-term, start-date, and price changes that do not touch seats.
+  if (plan.expectedQuantity !== undefined) {
+    const observed = record.quantity;
+    if (typeof observed !== "number" || !Number.isFinite(observed)) {
+      return {
+        ok: false,
+        message:
+          "Cannot check expectedQuantity because the current subscription quantity is missing or not a number. Nothing was changed.",
+      };
+    }
+    if (observed !== plan.expectedQuantity) {
+      return {
+        ok: false,
+        message: `Current quantity is ${observed}, not the expected ${plan.expectedQuantity}. The seat may already have been bought. Nothing was changed.`,
+      };
+    }
+  }
+
   if (plan.increaseBy !== undefined || plan.absoluteQuantity !== undefined) {
     const current = record.quantity;
     if (typeof current !== "number" || !Number.isFinite(current)) {
@@ -430,13 +650,6 @@ export function subscriptionUpdateBody(
         ok: false,
         message:
           "Cannot change quantity because the current subscription quantity is missing or not a number. Nothing was changed.",
-      };
-    }
-
-    if (plan.expectedQuantity !== undefined && current !== plan.expectedQuantity) {
-      return {
-        ok: false,
-        message: `Current quantity is ${current}, not the expected ${plan.expectedQuantity}. The seat may already have been bought. Nothing was changed.`,
       };
     }
 

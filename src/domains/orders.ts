@@ -4,6 +4,7 @@
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { getClient } from "../utils/client.js";
+import { assignParam, pageParams } from "../utils/paging.js";
 
 /**
  * Order domain tool definitions
@@ -12,7 +13,7 @@ export const orderTools: Tool[] = [
   {
     name: "pax8_orders_list",
     description:
-      "List orders in Pax8 with pagination. Optionally filter by company. Returns order details including status, line items, and totals.",
+      "List orders for a company or the whole partner (GET /orders). Scheduled future-dated orders are not returned by this Pax8 endpoint.",
     inputSchema: {
       type: "object",
       properties: {
@@ -27,11 +28,6 @@ export const orderTools: Tool[] = [
         companyId: {
           type: "string",
           description: "Filter by company ID (UUID)",
-        },
-        sort: {
-          type: "string",
-          description:
-            "Sort field and direction (e.g., 'createdDate,desc')",
         },
       },
     },
@@ -54,7 +50,7 @@ export const orderTools: Tool[] = [
   {
     name: "pax8_orders_create",
     description:
-      "WRITE tool. Creates a new product purchase via POST https://api.pax8.com/v1/orders. Use this when the company does not already subscribe to the product. To buy one more seat of an existing subscription, use pax8_subscriptions_update with increaseBy and confirm=true instead — Pax8 quantity changes are a subscription update, not an order line that references the old subscription. confirm must be boolean true or nothing is purchased. Set isMock=true to run Pax8 validation only (query isMock=true); the order is not stored and confirm is not required. Each line item needs productId, a positive whole-number quantity, and billingTerm. lineItemNumber defaults to the 1-based index. Scheduled or future-dated orders are not supported by Pax8. When the product requires a commitment, pass commitmentTermId. provisioningDetails may be an array of {key, values} or a {key: value} object.",
+      "WRITE tool. Creates a new product purchase via POST /v1/orders. Use this when the company does not already subscribe to the product. To buy one more seat of an existing subscription, use pax8_subscriptions_update with increaseBy and confirm=true instead; Pax8 quantity changes are a subscription update, not an order line that references the old subscription. Commits real billing unless isMock=true. Requires confirm=true to actually persist the order (not required when isMock=true, since that only validates). Set isMock=true to run Pax8 validation without writing the order. Each line item needs productId, quantity, billingTerm, and lineItemNumber (assigned from the array index when omitted). When the product requiresCommitment, pass commitmentTermId from pax8_products_dependencies. provisioningDetails is an array of {key, values}; a plain object is converted.",
     inputSchema: {
       type: "object",
       properties: {
@@ -62,57 +58,36 @@ export const orderTools: Tool[] = [
           type: "string",
           description: "The company ID to create the order for (required)",
         },
-        confirm: {
-          type: "boolean",
-          description:
-            "Must be true to purchase. Refused when omitted or false, unless isMock is true.",
-        },
         isMock: {
           type: "boolean",
           description:
-            "When true, Pax8 validates the order and does not persist it (isMock query). confirm is not required.",
+            "When true, Pax8 validates the order and does not persist it (isMock query).",
+        },
+        confirm: {
+          type: "boolean",
+          description:
+            "Must be true to persist the order. Not required when isMock=true. Refuses to create otherwise.",
         },
         lineItems: {
           type: "array",
-          description: "Array of line items for the order (required, at least one)",
+          description: "Line items for the order",
           items: {
             type: "object",
             properties: {
-              productId: {
-                type: "string",
-                description: "Product ID (UUID)",
-              },
-              quantity: {
-                type: "number",
-                description: "Positive whole number of seats/licenses",
-              },
+              productId: { type: "string", description: "Product UUID" },
+              quantity: { type: "number", description: "Whole number of seats" },
               billingTerm: {
                 type: "string",
                 enum: ["Monthly", "Annual", "2-Year", "3-Year", "One-Time", "Trial", "Activation"],
-                description: "Billing term for this line item",
               },
               lineItemNumber: {
                 type: "number",
-                description:
-                  "Reference number inside this order. Defaults to the 1-based index. Required by Pax8.",
+                description: "Reference number inside this order. Defaults to the 1-based index.",
               },
-              commitmentTermId: {
-                type: "string",
-                description:
-                  "Required when the product requiresCommitment. Pick a term at least as long as billingTerm.",
-              },
-              provisionStartDate: {
-                type: "string",
-                description: "Provision start (ISO 8601). Future-dated orders are not supported by Pax8.",
-              },
-              parentSubscriptionId: {
-                type: "string",
-                description: "Subscription this line depends on, when the product has a parent.",
-              },
-              parentLineItemNumber: {
-                type: "number",
-                description: "Parent line item number in this same order.",
-              },
+              commitmentTermId: { type: "string" },
+              provisionStartDate: { type: "string" },
+              parentSubscriptionId: { type: "string" },
+              parentLineItemNumber: { type: "number" },
               provisioningDetails: {
                 description:
                   "Array of {key, values[]} from pax8_products_provisioning, or a {key: value} object.",
@@ -138,17 +113,13 @@ export async function handleOrderTool(
 
   switch (name) {
     case "pax8_orders_list": {
-      const params: Record<string, string> = {};
-      const { page, size, companyId, sort } = args as {
+      const { page, size, companyId } = args as {
         page?: number;
         size?: number;
         companyId?: string;
-        sort?: string;
       };
-      if (page !== undefined) params.page = String(page);
-      if (size !== undefined) params.size = String(size);
-      if (companyId) params.companyId = companyId;
-      if (sort) params.sort = sort;
+      const params = pageParams(page, size);
+      assignParam(params, "companyId", companyId);
 
       const response = await client.get("orders", params);
       return {
@@ -166,7 +137,19 @@ export async function handleOrderTool(
 
     case "pax8_orders_create": {
       const planned = planOrderCreate(args);
-      if (!planned.ok) return toolError(planned.message);
+      if (!planned.ok) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                error: { code: "validation", message: planned.message },
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
 
       const params: Record<string, string> = {};
       if (planned.order.isMock) params.isMock = "true";
@@ -184,6 +167,14 @@ export async function handleOrderTool(
   }
 }
 
+export function normalizeProvisioning(value: unknown): unknown {
+  if (Array.isArray(value) || value === null || typeof value !== "object") return value;
+  return Object.entries(value as Record<string, unknown>).map(([key, raw]) => ({
+    key,
+    values: Array.isArray(raw) ? raw.map(String) : [String(raw)],
+  }));
+}
+
 const ORDER_BILLING_TERMS = new Set([
   "Monthly",
   "Annual",
@@ -194,32 +185,8 @@ const ORDER_BILLING_TERMS = new Set([
   "Activation",
 ]);
 
-function toolError(message: string): {
-  content: { type: "text"; text: string }[];
-  isError: true;
-} {
-  return {
-    content: [{ type: "text", text: `Error: ${message}` }],
-    isError: true,
-  };
-}
-
 function isWholeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
-}
-
-/**
- * Pax8 provisioningDetails is an array of {key, values[]}. Callers may pass
- * that shape or a flat {key: value} object.
- */
-export function normalizeProvisioning(value: unknown): unknown {
-  if (Array.isArray(value) || value === null || typeof value !== "object") {
-    return value;
-  }
-  return Object.entries(value as Record<string, unknown>).map(([key, raw]) => ({
-    key,
-    values: Array.isArray(raw) ? raw.map(String) : [String(raw)],
-  }));
 }
 
 export interface PlannedOrder {
@@ -293,35 +260,13 @@ export function planOrderCreate(
       lineItemNumber,
     };
 
-    if (row.commitmentTermId !== undefined) {
-      if (typeof row.commitmentTermId !== "string" || row.commitmentTermId.trim() === "") {
-        return {
-          ok: false,
-          message: `lineItems[${index}].commitmentTermId must be a string.`,
-        };
+    for (const key of ["commitmentTermId", "provisionStartDate", "parentSubscriptionId"]) {
+      if (row[key] !== undefined) {
+        if (typeof row[key] !== "string" || (row[key] as string).trim() === "") {
+          return { ok: false, message: `lineItems[${index}].${key} must be a string.` };
+        }
+        built[key] = row[key];
       }
-      built.commitmentTermId = row.commitmentTermId;
-    }
-    if (row.provisionStartDate !== undefined) {
-      if (typeof row.provisionStartDate !== "string" || row.provisionStartDate.trim() === "") {
-        return {
-          ok: false,
-          message: `lineItems[${index}].provisionStartDate must be an ISO 8601 string.`,
-        };
-      }
-      built.provisionStartDate = row.provisionStartDate;
-    }
-    if (row.parentSubscriptionId !== undefined) {
-      if (
-        typeof row.parentSubscriptionId !== "string" ||
-        row.parentSubscriptionId.trim() === ""
-      ) {
-        return {
-          ok: false,
-          message: `lineItems[${index}].parentSubscriptionId must be a string.`,
-        };
-      }
-      built.parentSubscriptionId = row.parentSubscriptionId;
     }
     if (row.parentLineItemNumber !== undefined) {
       if (!isWholeNumber(row.parentLineItemNumber) || row.parentLineItemNumber < 1) {

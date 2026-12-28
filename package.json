@@ -1,5 +1,5 @@
 {
-  "name": "@wyre-technology/pax8-mcp",
+  "name": "@wyre-ai/pax8-mcp",
   "version": "0.0.0-semantically-released",
   "description": "Pax8 MCP server for Claude",
   "type": "module",
@@ -22,26 +22,26 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0"
+    "@modelcontextprotocol/sdk": "^1.31.0"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.4",
-    "@modelcontextprotocol/ext-apps": "^1.7.3",
-    "@semantic-release/changelog": "^6.0.3",
-    "@semantic-release/git": "^10.0.1",
-    "@semantic-release/github": "^11.0.0",
-    "@types/node": "^26.0.0",
-    "eslint": "^9.39.4",
-    "globals": "^17.6.0",
-    "semantic-release": "^25.0.0",
+    "@eslint/js": "^10.0.1",
+    "@modelcontextprotocol/ext-apps": "^2.0.3",
+    "@semantic-release/changelog": "^7.0.0",
+    "@semantic-release/git": "^11.0.1",
+    "@semantic-release/github": "^12.0.10",
+    "@types/node": "^26.6.4",
+    "eslint": "^10.11.0",
+    "globals": "^17.13.0",
+    "semantic-release": "^25.0.9",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.61.1",
-    "vite": "^6.4.3",
+    "typescript-eslint": "^8.71.0",
+    "vite": "^8.3.2",
     "vite-plugin-singlefile": "^2.3.3",
-    "vitest": "^4.1.9"
+    "vitest": "^5.0.3"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "author": "Wyre Technology",
   "license": "Apache-2.0",
@@ -51,5 +51,12 @@
     "pax8",
     "msp",
     "cloud-marketplace"
-  ]
+  ],
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "overrides": {
+    "glob@^13.0.0": "^13.0.7",
+    "tar@^7.0.0": "^7.5.24"
+  }
 }
