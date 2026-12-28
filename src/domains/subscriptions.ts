@@ -4,7 +4,7 @@
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { buildSubscriptionCard, SUBSCRIPTION_CARD_META } from "../card.builder.js";
-import { getClient, getCredentials } from "../utils/client.js";
+import { getClient, getCredentials, isAbortError } from "../utils/client.js";
 import { assignParam, pageParams } from "../utils/paging.js";
 
 /**
@@ -304,7 +304,9 @@ export async function handleSubscriptionTool(
             signal
           );
         } catch (error) {
-          if (signal?.aborted) return abortedError();
+          // Only a refusal before dispatch means nothing was sent.
+          if (isAbortError(error)) return abortedError();
+          if (signal?.aborted) return unknownOutcomeError();
           throw error;
         }
         return {
@@ -517,6 +519,27 @@ function abortedError(): {
             code: "aborted",
             message:
               "The caller cancelled this request before the subscription update started. Nothing was changed.",
+          },
+        }),
+      },
+    ],
+    isError: true,
+  };
+}
+
+function unknownOutcomeError(): {
+  content: { type: "text"; text: string }[];
+  isError: true;
+} {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          error: {
+            code: "unknown_outcome",
+            message:
+              "The caller cancelled this request after the subscription update was sent, and the result could not be read. Pax8 may have applied the update. Re-read the subscription before retrying.",
           },
         }),
       },

@@ -70,6 +70,7 @@ export class Pax8Client {
         }),
       });
     } catch (error) {
+      if (signal?.aborted) throw abortedRequestError("POST", "token");
       const message = error instanceof Error ? error.message : "token request failed";
       throw new Pax8ApiError("network", `Pax8 authentication failed: ${message}`);
     }
@@ -145,7 +146,11 @@ export class Pax8Client {
       "Content-Type": "application/json",
     };
 
-    const options: RequestInit = { method, headers, signal };
+    // Do not attach the caller signal to a dispatched request. Aborting an
+    // in-flight write would hide whether Pax8 applied it, and would let the
+    // next queued update read the subscription before that outcome is known.
+    // The signal is checked before dispatch and during token refresh only.
+    const options: RequestInit = { method, headers };
     if (body !== undefined) {
       options.body = JSON.stringify(body);
     }
@@ -217,6 +222,10 @@ export class Pax8Client {
   async delete(path: string): Promise<unknown> {
     return this.request("DELETE", path);
   }
+}
+
+export function isAbortError(error: unknown): boolean {
+  return error instanceof Pax8ApiError && error.code === "aborted";
 }
 
 function abortedRequestError(method: string, path: string): Pax8ApiError {

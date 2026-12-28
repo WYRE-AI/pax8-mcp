@@ -680,6 +680,78 @@ describe("pax8_subscriptions_update", () => {
     expect(bResult).not.toBe("timeout");
     expect((bResult as { isError?: boolean }).isError).toBeUndefined();
   });
+
+  it("reports an unknown outcome when the PUT fails after dispatch and the caller cancelled", async () => {
+    const controller = new AbortController();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        // The PUT was dispatched; the caller cancels and the response is lost.
+        expect(init.signal ?? null).toBeNull();
+        controller.abort();
+        throw new TypeError("terminated");
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+
+    const result = await handleSubscriptionTool(
+      "pax8_subscriptions_update",
+      {
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
+      },
+      controller.signal
+    );
+
+    expect(result.isError).toBe(true);
+    const error = JSON.parse(result.content[0].text).error;
+    expect(error.code).toBe("unknown_outcome");
+    expect(error.message).toMatch(/Re-read the subscription before retrying/);
+    expect(result.content[0].text).not.toMatch(/Nothing was changed/);
+  });
+
+  it("holds the queue until a dispatched PUT settles even if the caller cancelled", async () => {
+    const controller = new AbortController();
+    let releasePut: () => void = () => undefined;
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    let putStarted = false;
+    let secondGetBeforePutSettled = false;
+    let putSettled = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        putStarted = true;
+        await putGate;
+        putSettled = true;
+        return jsonResponse(activeSubscription(5));
+      }
+      if (putStarted && !putSettled) secondGetBeforePutSettled = true;
+      return jsonResponse(activeSubscription(putSettled ? 5 : 4));
+    });
+    const args = {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    };
+
+    const first = handleSubscriptionTool("pax8_subscriptions_update", args, controller.signal);
+    while (!putStarted) await new Promise((resolve) => setTimeout(resolve, 1));
+    controller.abort();
+    const second = handleSubscriptionTool("pax8_subscriptions_update", args);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(secondGetBeforePutSettled).toBe(false);
+    releasePut();
+    const [firstResult] = await Promise.all([first, second]);
+    expect(firstResult.isError).toBeUndefined();
+    expect(secondGetBeforePutSettled).toBe(false);
+  });
 });
 
 describe("normalizeProvisioning", () => {
