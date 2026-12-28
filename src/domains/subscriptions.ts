@@ -415,6 +415,14 @@ const BILLING_TERMS = new Set([
  */
 const subscriptionQueues = new Map<string, Promise<unknown>>();
 
+/**
+ * Run `fn` after any earlier call for the same `subscriptionId` has settled,
+ * so the read, precondition check, and PUT of one update cannot interleave
+ * with another update to that subscription. Calls for different
+ * subscriptions run independently, and a failed call does not block the
+ * next one. The queue lives in this process only: separate server
+ * processes are not coordinated.
+ */
 export async function withSubscriptionLock<T>(
   subscriptionId: string,
   fn: () => Promise<T>
@@ -442,7 +450,12 @@ function toolError(message: string): {
   isError: true;
 } {
   return {
-    content: [{ type: "text", text: `Error: ${message}` }],
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({ error: { code: "validation", message } }),
+      },
+    ],
     isError: true,
   };
 }
@@ -451,6 +464,15 @@ function isWholeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
 }
 
+/**
+ * A subscription update that passed validation before any Pax8 call:
+ * `confirm` was boolean true, `subscriptionId` was a non-empty string, at
+ * most one of `increaseBy` or `quantity` was given, `increaseBy` came with
+ * `expectedQuantity`, and every numeric field was a valid whole number.
+ * Checks that need the current subscription (status, future start date,
+ * `expectedQuantity` match, and decreases) happen later in
+ * `subscriptionUpdateBody`.
+ */
 export interface SubscriptionUpdatePlan {
   subscriptionId: string;
   increaseBy?: number;

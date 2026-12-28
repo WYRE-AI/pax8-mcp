@@ -189,6 +189,17 @@ function isWholeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
 }
 
+/**
+ * An order create that passed validation before any Pax8 call: `confirm`
+ * was boolean true unless `isMock` was true, and every line item had a
+ * product id, a positive whole-number quantity, and a supported billing
+ * term.
+ *
+ * `body` is the JSON sent to `POST /v1/orders` (`companyId` and the
+ * validated `lineItems`, with `lineItemNumber` filled in). `isMock` is true
+ * when the caller asked for validation only, in which case the request adds
+ * `?isMock=true` and Pax8 does not store the order.
+ */
 export interface PlannedOrder {
   body: {
     companyId: string;
