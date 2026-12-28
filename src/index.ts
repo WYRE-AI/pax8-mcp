@@ -160,7 +160,7 @@ function createFreshServer(): Server {
     return { tools: allTools() };
   });
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const { name, arguments: args } = request.params;
     const resolved = resolveToolName(name);
 
@@ -198,7 +198,7 @@ function createFreshServer(): Server {
         return await handleProductTool(resolved, toolArgs);
       }
       if (resolved.startsWith("pax8_subscriptions_")) {
-        return await handleSubscriptionTool(resolved, toolArgs);
+        return await handleSubscriptionTool(resolved, toolArgs, extra?.signal);
       }
       if (resolved.startsWith("pax8_orders_")) {
         return await handleOrderTool(resolved, toolArgs);

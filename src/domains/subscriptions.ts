@@ -83,7 +83,7 @@ export const subscriptionTools: Tool[] = [
   {
     name: "pax8_subscriptions_update",
     description:
-      "WRITE tool. Buys more seats on a subscription the company already has, via PUT https://api.pax8.com/v1/subscriptions/{subscriptionId}. This is the path for m365-provisioning-bot \"Purchased\": pass increaseBy=1, confirm=true, and expectedQuantity set to the seat count observed before deciding to buy. The server reads the current quantity and sends quantity = current + increaseBy. Do not use pax8_orders_create to add a seat to an existing subscription. confirm must be boolean true or nothing is sent. A lower quantity is refused unless allowDecrease=true, and only when the user explicitly asked to remove seats. Quantity 0 is refused (this does not cancel). Pax8 does not support this call for subscriptions that have not started yet, or that are Cancelled or PendingCancel. increaseBy requires expectedQuantity; a retry whose freshly read quantity differs from expectedQuantity is refused. expectedQuantity, when given, is checked for every update, including billing-term, start-date, and price changes. At least one of increaseBy, quantity, billingTerm, startDate, or price is required. Price changes are also confirmed writes.",
+      "WRITE tool. Buys more seats on a subscription the company already has, via PUT https://api.pax8.com/v1/subscriptions/{subscriptionId}. This is the path for m365-provisioning-bot \"Purchased\": pass increaseBy=1, confirm=true, and expectedQuantity set to the seat count observed before deciding to buy. The server reads the current quantity and sends quantity = current + increaseBy. Do not use pax8_orders_create to add a seat to an existing subscription. confirm must be boolean true or nothing is sent. A lower quantity is refused unless allowDecrease=true, and only when the user explicitly asked to remove seats. Quantity 0 is refused (this does not cancel). Pax8 does not support this call for subscriptions that have not started yet, or that are Cancelled or PendingCancel. increaseBy requires expectedQuantity; a retry whose freshly read quantity differs from expectedQuantity is refused. expectedQuantity, when given, is checked for every update, including billing-term, start-date, and price changes. At least one of increaseBy, quantity, billingTerm, startDate, or price is required. Price changes are also confirmed writes. Limits: Pax8 PUT sends an absolute quantity and has no ETag/If-Match precondition or idempotency key. Updates to one subscription are serialized only within a single server process; multi-replica deployments must route these writes through a single replica or an external lock, and writers outside this process are not serialized. If a queued update caller disconnects first, it is refused with error code aborted and nothing is sent. After a lost response or network timeout, re-read the subscription before retrying: expectedQuantity is a count, not an operation id, so if an intervening decrease restored the original count, a retry can match and buy another seat.",
     inputSchema: {
       type: "object",
       properties: {
@@ -206,7 +206,8 @@ export const subscriptionTools: Tool[] = [
  */
 export async function handleSubscriptionTool(
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
   const client = getClient();
 
@@ -273,7 +274,12 @@ export async function handleSubscriptionTool(
       const planned = planSubscriptionUpdate(args);
       if (!planned.ok) return toolError(planned.message);
 
+      // A caller that disconnected before its turn must not start a billed
+      // write later. Check before waiting and again once the lock is held.
+      if (signal?.aborted) return abortedError();
+
       return withSubscriptionLock(planned.plan.subscriptionId, async () => {
+        if (signal?.aborted) return abortedError();
         const current = await client.get(
           `subscriptions/${planned.plan.subscriptionId}`
         );
@@ -422,6 +428,21 @@ const subscriptionQueues = new Map<string, Promise<unknown>>();
  * subscriptions run independently, and a failed call does not block the
  * next one. The queue lives in this process only: separate server
  * processes are not coordinated.
+ *
+ * Operational constraints:
+ * - Single-process serialization only. A deployment with more than one
+ *   replica must route writes for a subscription through a single replica
+ *   or an external lock.
+ * - External writers outside this process (another replica, the Pax8
+ *   portal, or another integration) are not serialized by this lock.
+ * - Pax8's `PUT /v1/subscriptions/{id}` accepts an absolute quantity and
+ *   offers no ETag/`If-Match` precondition and no idempotency key, so a
+ *   write from an external writer between this process's GET and PUT can
+ *   be overwritten.
+ * - After a lost response or network timeout, re-read the subscription
+ *   before retrying. `expectedQuantity` is a count, not an operation id:
+ *   if an intervening decrease restored the original count, a retried
+ *   `increaseBy` matches `expectedQuantity` again and buys another seat.
  */
 export async function withSubscriptionLock<T>(
   subscriptionId: string,
@@ -460,6 +481,27 @@ function toolError(message: string): {
   };
 }
 
+function abortedError(): {
+  content: { type: "text"; text: string }[];
+  isError: true;
+} {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          error: {
+            code: "aborted",
+            message:
+              "The caller cancelled this request before the subscription update started. Nothing was changed.",
+          },
+        }),
+      },
+    ],
+    isError: true,
+  };
+}
+
 function isWholeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
 }
@@ -468,7 +510,9 @@ function isWholeNumber(value: unknown): value is number {
  * A subscription update that passed validation before any Pax8 call:
  * `confirm` was boolean true, `subscriptionId` was a non-empty string, at
  * most one of `increaseBy` or `quantity` was given, `increaseBy` came with
- * `expectedQuantity`, and every numeric field was a valid whole number.
+ * `expectedQuantity`, every quantity field (`increaseBy`, `quantity`,
+ * `expectedQuantity`) was a valid whole number, and `price`, when given,
+ * was a finite nonnegative number (it may be fractional).
  * Checks that need the current subscription (status, future start date,
  * `expectedQuantity` match, and decreases) happen later in
  * `subscriptionUpdateBody`.

@@ -452,6 +452,72 @@ describe("pax8_subscriptions_update", () => {
     expect(puts).toHaveLength(1);
     expect(quantity).toBe(5);
   });
+
+  it("does not call Pax8 when the caller already cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await handleSubscriptionTool(
+      "pax8_subscriptions_update",
+      {
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+      },
+      controller.signal
+    );
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).error.code).toBe("aborted");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not call Pax8 when a queued caller cancels while waiting", async () => {
+    let releaseGet: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseGet = resolve;
+    });
+    let quantity = 4;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        quantity = JSON.parse(String(init.body)).quantity;
+        return jsonResponse(activeSubscription(quantity));
+      }
+      await gate;
+      return jsonResponse(activeSubscription(quantity));
+    });
+
+    const first = handleSubscriptionTool("pax8_subscriptions_update", {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+    });
+    const controller = new AbortController();
+    const queued = handleSubscriptionTool(
+      "pax8_subscriptions_update",
+      {
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+      },
+      controller.signal
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort();
+    releaseGet();
+
+    const [firstResult, queuedResult] = await Promise.all([first, queued]);
+    expect(firstResult.isError).toBeUndefined();
+    expect(queuedResult.isError).toBe(true);
+    expect(JSON.parse(queuedResult.content[0].text).error.code).toBe("aborted");
+    const puts = fetchMock.mock.calls.filter((c) => c[1]?.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(quantity).toBe(5);
+  });
 });
 
 describe("normalizeProvisioning", () => {
