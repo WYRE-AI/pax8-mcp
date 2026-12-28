@@ -64,15 +64,15 @@ describe("pax8_subscriptions_list", () => {
 describe("pax8_subscriptions_get", () => {
   it("GETs the exact subscription id and attaches a resolved _card", async () => {
     mockGet.mockImplementation(async (path: string) => {
-      if (path === "subscriptions/s1") {
+      if (path === "subscriptions/11111111-1111-4111-8111-111111111111") {
         return { id: "s1", companyId: "c1", productId: "p1", status: "Active", quantity: 10 };
       }
       if (path === "companies/c1") return { id: "c1", name: "Acme Corp" };
       if (path === "products/p1") return { id: "p1", name: "Microsoft 365", vendorName: "Microsoft" };
       throw new Error(`unexpected path ${path}`);
     });
-    const result = await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: "s1" });
-    expect(mockGet).toHaveBeenCalledWith("subscriptions/s1");
+    const result = await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: "11111111-1111-4111-8111-111111111111" });
+    expect(mockGet).toHaveBeenCalledWith("subscriptions/11111111-1111-4111-8111-111111111111");
     const payload = JSON.parse(result.content[0].text);
     expect(payload.id).toBe("s1");
     expect(payload._card).toMatchObject({
@@ -87,7 +87,7 @@ describe("pax8_subscriptions_get", () => {
 
   it("degrades to a card-less result when the subscription cannot be normalized", async () => {
     mockGet.mockResolvedValue({ unexpected: "shape" });
-    const result = await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: "s2" });
+    const result = await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: "22222222-2222-4222-8222-222222222222" });
     const payload = JSON.parse(result.content[0].text);
     expect(payload._card).toBeUndefined();
     expect(payload.unexpected).toBe("shape");
@@ -99,17 +99,17 @@ describe("pax8_subscriptions_update", () => {
     mockGet.mockResolvedValue(activeSub(5));
     mockPut.mockResolvedValue({ id: "s1", quantity: 20 });
     await handleSubscriptionTool("pax8_subscriptions_update", {
-      subscriptionId: "s1",
+      subscriptionId: "11111111-1111-4111-8111-111111111111",
       confirm: true,
       quantity: 20,
     });
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions/s1");
-    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { quantity: 20 }, "v1", undefined, 30_000);
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions/11111111-1111-4111-8111-111111111111");
+    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/11111111-1111-4111-8111-111111111111", { quantity: 20 }, "v1", undefined, 30_000);
   });
 
   it("refuses without calling Pax8 when only subscriptionId is given", async () => {
     const result = await handleSubscriptionTool("pax8_subscriptions_update", {
-      subscriptionId: "s1",
+      subscriptionId: "11111111-1111-4111-8111-111111111111",
     });
     expect(result.isError).toBe(true);
     expect(mockGet).not.toHaveBeenCalled();
@@ -120,13 +120,13 @@ describe("pax8_subscriptions_update", () => {
     mockGet.mockResolvedValue(activeSub(5));
     mockPut.mockResolvedValue({ id: "s1" });
     await handleSubscriptionTool("pax8_subscriptions_update", {
-      subscriptionId: "s1",
+      subscriptionId: "11111111-1111-4111-8111-111111111111",
       confirm: true,
       billingTerm: "Annual",
       startDate: "2027-01-01",
     });
     expect(mockPut).toHaveBeenCalledExactlyOnceWith(
-      "subscriptions/s1",
+      "subscriptions/11111111-1111-4111-8111-111111111111",
       {
         billingTerm: "Annual",
         startDate: "2027-01-01",
@@ -141,19 +141,19 @@ describe("pax8_subscriptions_update", () => {
     mockGet.mockResolvedValue(activeSub(5));
     mockPut.mockResolvedValue({ id: "s1" });
     await handleSubscriptionTool("pax8_subscriptions_update", {
-      subscriptionId: "s1",
+      subscriptionId: "11111111-1111-4111-8111-111111111111",
       confirm: true,
       price: 12,
     });
-    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { price: 12 }, "v1", undefined, 30_000);
+    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/11111111-1111-4111-8111-111111111111", { price: 12 }, "v1", undefined, 30_000);
   });
 });
 
 describe("pax8_subscriptions_usage", () => {
   it("GETs the subscription's usage-summaries sub-path with default page/size", async () => {
     mockGet.mockResolvedValue({ usage: [] });
-    await handleSubscriptionTool("pax8_subscriptions_usage", { subscriptionId: "s1" });
-    expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions/s1/usage-summaries", {
+    await handleSubscriptionTool("pax8_subscriptions_usage", { subscriptionId: "11111111-1111-4111-8111-111111111111" });
+    expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions/11111111-1111-4111-8111-111111111111/usage-summaries", {
       page: "0",
       size: "50",
     });

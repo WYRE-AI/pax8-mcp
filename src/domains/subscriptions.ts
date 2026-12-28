@@ -247,16 +247,21 @@ export async function handleSubscriptionTool(
     }
 
     case "pax8_subscriptions_get": {
-      const { subscriptionId } = args as { subscriptionId: string };
+      const rawId = (args as { subscriptionId: unknown }).subscriptionId;
+      const subscriptionId = canonicalSubscriptionId(rawId);
+      if (subscriptionId === null) return toolError(INVALID_SUBSCRIPTION_ID);
+      // Captured before the read starts: only a read that began after a marker
+      // was set may clear it.
+      const readEpoch = ++fenceEpoch;
       const subscription = await client.get(
         `subscriptions/${subscriptionId}`
       );
       // A successful read reconciles any earlier update whose outcome was
       // unconfirmed, so later updates to this subscription may proceed.
-      unconfirmedWrites.delete(writeKey(subscriptionId));
+      clearUnconfirmedWrite(writeKey(subscriptionId), readEpoch);
       if (subscription && typeof subscription === "object") {
-        const lineageId = (subscription as Record<string, unknown>).id;
-        if (typeof lineageId === "string") unconfirmedWrites.delete(writeKey(lineageId));
+        const lineageId = canonicalSubscriptionId((subscription as Record<string, unknown>).id);
+        if (lineageId !== null) clearUnconfirmedWrite(writeKey(lineageId), readEpoch);
       }
 
       // MCP Apps: attach the normalized card payload the ui:// subscription
@@ -295,8 +300,7 @@ export async function handleSubscriptionTool(
       return withSubscriptionLock(tenantKey + "\n" + planned.plan.subscriptionId, async () => {
         if (signal?.aborted) return abortedError();
         const key = writeKey(planned.plan.subscriptionId);
-        pruneUnconfirmedWrites();
-        if (unconfirmedWrites.has(key)) return unreconciledError();
+        if (isWriteFenced(key)) return unreconciledError();
         const current = await client.get(
           `subscriptions/${planned.plan.subscriptionId}`
         );
@@ -465,34 +469,59 @@ const PUT_TIMEOUT_MS = 30_000;
 
 /**
  * Tenant + subscription keys whose last dispatched PUT ended without a
- * confirmed outcome (transport failure, timeout, 5xx). Updates for such a key
- * fail closed with `unknown_outcome` until a successful
- * `pax8_subscriptions_get` for that subscription reconciles it. Entries expire
- * after UNCONFIRMED_TTL_MS and the map is capped at UNCONFIRMED_MAX entries.
+ * confirmed outcome (transport failure, timeout, 5xx). The value is the
+ * fence epoch at which the marker was set. Updates for such a key fail
+ * closed with `unknown_outcome` until a successful `pax8_subscriptions_get`
+ * that started after the marker was set reconciles it. Markers never expire
+ * and are never evicted. If the map reaches UNCONFIRMED_MAX entries, new
+ * markers cannot be recorded, so `unconfirmedOverflow` blocks every update
+ * until the process restarts.
  */
 const unconfirmedWrites = new Map<string, number>();
-const UNCONFIRMED_TTL_MS = 15 * 60_000;
 const UNCONFIRMED_MAX = 1000;
+let unconfirmedOverflow = false;
+/** Monotonic counter ordering reads and markers within this process. */
+let fenceEpoch = 0;
+
+const INVALID_SUBSCRIPTION_ID =
+  "subscriptionId must be a UUID. Nothing was changed.";
+
+/**
+ * Canonical form of a subscription id: trimmed and lowercased UUID. Returns
+ * null for anything else, so variants such as a URL fragment, surrounding
+ * whitespace, or upper-case hex cannot produce a different queue or marker
+ * key for the same Pax8 subscription.
+ */
+export function canonicalSubscriptionId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const id = value.trim().toLowerCase();
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
+    ? id
+    : null;
+}
 
 function writeKey(subscriptionId: string): string {
   return (getCredentials()?.clientId ?? "") + "\n" + subscriptionId;
 }
 
-function pruneUnconfirmedWrites(now: number = Date.now()): void {
-  for (const [key, at] of unconfirmedWrites) {
-    if (now - at > UNCONFIRMED_TTL_MS) unconfirmedWrites.delete(key);
+function markUnconfirmedWrite(key: string): void {
+  if (!unconfirmedWrites.has(key) && unconfirmedWrites.size >= UNCONFIRMED_MAX) {
+    unconfirmedOverflow = true;
+    return;
   }
-  while (unconfirmedWrites.size > UNCONFIRMED_MAX) {
-    const oldest = unconfirmedWrites.keys().next().value;
-    if (oldest === undefined) break;
-    unconfirmedWrites.delete(oldest);
+  fenceEpoch += 1;
+  unconfirmedWrites.set(key, fenceEpoch);
+}
+
+function clearUnconfirmedWrite(key: string, readEpoch: number): void {
+  const markedEpoch = unconfirmedWrites.get(key);
+  if (markedEpoch !== undefined && readEpoch > markedEpoch) {
+    unconfirmedWrites.delete(key);
   }
 }
 
-function markUnconfirmedWrite(key: string): void {
-  unconfirmedWrites.delete(key);
-  unconfirmedWrites.set(key, Date.now());
-  pruneUnconfirmedWrites();
+function isWriteFenced(key: string): boolean {
+  return unconfirmedOverflow || unconfirmedWrites.has(key);
 }
 
 /**
@@ -656,9 +685,12 @@ export interface SubscriptionUpdatePlan {
 export function planSubscriptionUpdate(
   args: Record<string, unknown>
 ): { ok: true; plan: SubscriptionUpdatePlan } | { ok: false; message: string } {
-  const subscriptionId = args.subscriptionId;
-  if (typeof subscriptionId !== "string" || subscriptionId.trim() === "") {
+  if (typeof args.subscriptionId !== "string" || args.subscriptionId.trim() === "") {
     return { ok: false, message: "subscriptionId is required." };
+  }
+  const subscriptionId = canonicalSubscriptionId(args.subscriptionId);
+  if (subscriptionId === null) {
+    return { ok: false, message: INVALID_SUBSCRIPTION_ID };
   }
   if (args.confirm !== true) {
     return {

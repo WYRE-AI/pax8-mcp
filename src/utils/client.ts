@@ -169,7 +169,14 @@ export class Pax8Client {
     }
 
     if (!response.ok) {
-      const responseBody = await response.text();
+      let responseBody: string;
+      try {
+        responseBody = await response.text();
+      } catch {
+        // The status is already known even if the body cannot be read
+        // (for example, the timeout fired while the body was streaming).
+        responseBody = "";
+      }
       const retryAfter = response.headers.get("retry-after") ?? undefined;
       throw new Pax8ApiError(
         codeFromStatus(response.status),

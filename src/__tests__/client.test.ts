@@ -206,4 +206,24 @@ describe('authenticate', () => {
       expect(message).toContain('auth');
     }
   });
+
+  it('keeps a definitive 4xx status when reading the error body fails', async () => {
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).includes('token')) {
+        return new Response(
+          JSON.stringify({ access_token: 't', expires_in: 3600, token_type: 'Bearer' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const response = new Response('', { status: 422, headers: { 'retry-after': '3' } });
+      vi.spyOn(response, 'text').mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      return response;
+    }) as typeof fetch;
+
+    const client = new Pax8Client({ clientId: 'client-1', clientSecret: 'secret-1' });
+    const error = await client.put('subscriptions/x', { quantity: 2 }, 'v1', undefined, 30_000).catch((e) => e);
+    expect(error).toBeInstanceOf(Pax8ApiError);
+    expect((error as Pax8ApiError).status).toBe(422);
+    expect((error as Pax8ApiError).retryAfter).toBe('3');
+  });
 });

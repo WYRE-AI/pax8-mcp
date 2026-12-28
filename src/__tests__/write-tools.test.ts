@@ -860,6 +860,98 @@ describe("pax8_subscriptions_update", () => {
     expect(JSON.parse(result.content[0].text).error.code).toBe("unknown_outcome");
     await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID });
   });
+
+  it("does not let a GET that started before an unconfirmed PUT clear its marker", async () => {
+    let releaseGet: () => void = () => undefined;
+    const getGate = new Promise<void>((resolve) => {
+      releaseGet = resolve;
+    });
+    let holdNextGet = true;
+    let getStarted = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") throw new TypeError("socket hang up");
+      if (holdNextGet) {
+        holdNextGet = false;
+        getStarted = true;
+        await getGate;
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+    const args = {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    };
+
+    const earlyGet = handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID });
+    for (let i = 0; i < 2000 && !getStarted; i++)
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    expect(getStarted).toBe(true);
+
+    const failed = await handleSubscriptionTool("pax8_subscriptions_update", args);
+    expect(JSON.parse(failed.content[0].text).error.code).toBe("unknown_outcome");
+
+    releaseGet();
+    await earlyGet;
+
+    const blocked = await handleSubscriptionTool("pax8_subscriptions_update", args);
+    expect(blocked.isError).toBe(true);
+    expect(JSON.parse(blocked.content[0].text).error.code).toBe("unknown_outcome");
+
+    await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID });
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") return jsonResponse(activeSubscription(5));
+      return jsonResponse(activeSubscription(4));
+    });
+    const after = await handleSubscriptionTool("pax8_subscriptions_update", args);
+    expect(after.isError).toBeUndefined();
+  });
+
+  it("treats subscription id variants as the same subscription", async () => {
+    let putCalls = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        putCalls += 1;
+        throw new TypeError("socket hang up");
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+    const base = {
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    };
+    const failed = await handleSubscriptionTool("pax8_subscriptions_update", {
+      ...base,
+      subscriptionId: SUB_ID,
+    });
+    expect(JSON.parse(failed.content[0].text).error.code).toBe("unknown_outcome");
+
+    const variant = await handleSubscriptionTool("pax8_subscriptions_update", {
+      ...base,
+      subscriptionId: "  " + SUB_ID.toUpperCase() + "  ",
+    });
+    expect(JSON.parse(variant.content[0].text).error.code).toBe("unknown_outcome");
+    expect(putCalls).toBe(1);
+
+    const fragment = await handleSubscriptionTool("pax8_subscriptions_update", {
+      ...base,
+      subscriptionId: SUB_ID + "#x",
+    });
+    expect(fragment.isError).toBe(true);
+    expect(fragment.content[0].text).toMatch(/must be a UUID/);
+    expect(putCalls).toBe(1);
+
+    await handleSubscriptionTool("pax8_subscriptions_get", {
+      subscriptionId: SUB_ID.toUpperCase(),
+    });
+  });
 });
 
 describe("normalizeProvisioning", () => {
