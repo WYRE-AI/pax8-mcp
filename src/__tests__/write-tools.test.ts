@@ -518,6 +518,34 @@ describe("pax8_subscriptions_update", () => {
     expect(puts).toHaveLength(1);
     expect(quantity).toBe(5);
   });
+
+  it("does not PUT when the caller cancels while the GET is in flight", async () => {
+    const controller = new AbortController();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") return jsonResponse(activeSubscription(5));
+      controller.abort();
+      return jsonResponse(activeSubscription(4));
+    });
+
+    const result = await handleSubscriptionTool(
+      "pax8_subscriptions_update",
+      {
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+      },
+      controller.signal
+    );
+
+    expect(result.isError).toBe(true);
+    const error = JSON.parse(result.content[0].text).error;
+    expect(error.code).toBe("aborted");
+    expect(typeof error.message).toBe("string");
+    expect(fetchMock.mock.calls.some((c) => c[1]?.method === "GET")).toBe(true);
+    expect(fetchMock.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(0);
+  });
 });
 
 describe("normalizeProvisioning", () => {

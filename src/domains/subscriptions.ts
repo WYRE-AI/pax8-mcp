@@ -286,6 +286,9 @@ export async function handleSubscriptionTool(
         const update = subscriptionUpdateBody(current, planned.plan);
         if (!update.ok) return toolError(update.message);
 
+        // The caller may have cancelled while the GET was in flight.
+        if (signal?.aborted) return abortedError();
+
         const subscription = await client.put(
           `subscriptions/${planned.plan.subscriptionId}`,
           update.body
