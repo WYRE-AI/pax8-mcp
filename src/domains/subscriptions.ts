@@ -5,6 +5,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { buildSubscriptionCard, SUBSCRIPTION_CARD_META } from "../card.builder.js";
 import { getClient, getCredentials, isAbortError } from "../utils/client.js";
+import { Pax8ApiError } from "../utils/errors.js";
 import { assignParam, pageParams } from "../utils/paging.js";
 
 /**
@@ -250,6 +251,13 @@ export async function handleSubscriptionTool(
       const subscription = await client.get(
         `subscriptions/${subscriptionId}`
       );
+      // A successful read reconciles any earlier update whose outcome was
+      // unconfirmed, so later updates to this subscription may proceed.
+      unconfirmedWrites.delete(writeKey(subscriptionId));
+      if (subscription && typeof subscription === "object") {
+        const lineageId = (subscription as Record<string, unknown>).id;
+        if (typeof lineageId === "string") unconfirmedWrites.delete(writeKey(lineageId));
+      }
 
       // MCP Apps: attach the normalized card payload the ui:// subscription
       // card renders from. Best-effort — any failure just means no UI
@@ -286,6 +294,9 @@ export async function handleSubscriptionTool(
       const tenantKey = getCredentials()?.clientId ?? "";
       return withSubscriptionLock(tenantKey + "\n" + planned.plan.subscriptionId, async () => {
         if (signal?.aborted) return abortedError();
+        const key = writeKey(planned.plan.subscriptionId);
+        pruneUnconfirmedWrites();
+        if (unconfirmedWrites.has(key)) return unreconciledError();
         const current = await client.get(
           `subscriptions/${planned.plan.subscriptionId}`
         );
@@ -301,14 +312,23 @@ export async function handleSubscriptionTool(
             `subscriptions/${planned.plan.subscriptionId}`,
             update.body,
             "v1",
-            signal
+            signal,
+            PUT_TIMEOUT_MS
           );
         } catch (error) {
           // Only a refusal before dispatch means nothing was sent.
           if (isAbortError(error)) return abortedError();
-          if (signal?.aborted) return unknownOutcomeError();
+          const status =
+            error instanceof Pax8ApiError ? error.status : undefined;
+          // A definitive 4xx from Pax8 means the write was rejected.
+          if (status !== undefined && status >= 400 && status < 500) throw error;
+          // Transport failure, timeout, 5xx, or an unreadable response: Pax8
+          // may have applied the write. Fence later updates until a read.
+          markUnconfirmedWrite(key);
+          if (signal?.aborted || status === undefined) return unknownOutcomeError();
           throw error;
         }
+        unconfirmedWrites.delete(key);
         return {
           content: [
             { type: "text", text: JSON.stringify(subscription, null, 2) },
@@ -440,6 +460,41 @@ const BILLING_TERMS = new Set([
  */
 const subscriptionQueues = new Map<string, Promise<unknown>>();
 
+/** Bound on a dispatched subscription PUT, well under Node's 300 s default. */
+const PUT_TIMEOUT_MS = 30_000;
+
+/**
+ * Tenant + subscription keys whose last dispatched PUT ended without a
+ * confirmed outcome (transport failure, timeout, 5xx). Updates for such a key
+ * fail closed with `unknown_outcome` until a successful
+ * `pax8_subscriptions_get` for that subscription reconciles it. Entries expire
+ * after UNCONFIRMED_TTL_MS and the map is capped at UNCONFIRMED_MAX entries.
+ */
+const unconfirmedWrites = new Map<string, number>();
+const UNCONFIRMED_TTL_MS = 15 * 60_000;
+const UNCONFIRMED_MAX = 1000;
+
+function writeKey(subscriptionId: string): string {
+  return (getCredentials()?.clientId ?? "") + "\n" + subscriptionId;
+}
+
+function pruneUnconfirmedWrites(now: number = Date.now()): void {
+  for (const [key, at] of unconfirmedWrites) {
+    if (now - at > UNCONFIRMED_TTL_MS) unconfirmedWrites.delete(key);
+  }
+  while (unconfirmedWrites.size > UNCONFIRMED_MAX) {
+    const oldest = unconfirmedWrites.keys().next().value;
+    if (oldest === undefined) break;
+    unconfirmedWrites.delete(oldest);
+  }
+}
+
+function markUnconfirmedWrite(key: string): void {
+  unconfirmedWrites.delete(key);
+  unconfirmedWrites.set(key, Date.now());
+  pruneUnconfirmedWrites();
+}
+
 /**
  * Run `fn` after any earlier call for the same `lockKey` has settled,
  * so the read, precondition check, and PUT of one update cannot interleave
@@ -540,6 +595,27 @@ function unknownOutcomeError(): {
             code: "unknown_outcome",
             message:
               "The caller cancelled this request after the subscription update was sent, and the result could not be read. Pax8 may have applied the update. Re-read the subscription before retrying.",
+          },
+        }),
+      },
+    ],
+    isError: true,
+  };
+}
+
+function unreconciledError(): {
+  content: { type: "text"; text: string }[];
+  isError: true;
+} {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          error: {
+            code: "unknown_outcome",
+            message:
+              "An earlier update to this subscription ended without a confirmed result, and Pax8 may have applied it. Read the subscription with pax8_subscriptions_get, then decide whether to update. Nothing was changed by this call.",
           },
         }),
       },

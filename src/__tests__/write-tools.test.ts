@@ -711,6 +711,7 @@ describe("pax8_subscriptions_update", () => {
     expect(error.code).toBe("unknown_outcome");
     expect(error.message).toMatch(/Re-read the subscription before retrying/);
     expect(result.content[0].text).not.toMatch(/Nothing was changed/);
+    await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID });
   });
 
   it("holds the queue until a dispatched PUT settles even if the caller cancelled", async () => {
@@ -742,7 +743,9 @@ describe("pax8_subscriptions_update", () => {
     };
 
     const first = handleSubscriptionTool("pax8_subscriptions_update", args, controller.signal);
-    while (!putStarted) await new Promise((resolve) => setTimeout(resolve, 1));
+    for (let i = 0; i < 2000 && !putStarted; i++)
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    expect(putStarted).toBe(true);
     controller.abort();
     const second = handleSubscriptionTool("pax8_subscriptions_update", args);
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -751,6 +754,111 @@ describe("pax8_subscriptions_update", () => {
     const [firstResult] = await Promise.all([first, second]);
     expect(firstResult.isError).toBeUndefined();
     expect(secondGetBeforePutSettled).toBe(false);
+  });
+
+  it("fences later updates after a PUT transport failure until the subscription is read", async () => {
+    let putCalls = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        putCalls += 1;
+        if (putCalls === 1) throw new TypeError("socket hang up");
+        return jsonResponse(activeSubscription(5));
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+    const args = {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    };
+
+    const first = handleSubscriptionTool("pax8_subscriptions_update", args);
+    const second = handleSubscriptionTool("pax8_subscriptions_update", args);
+    const firstResult = await first;
+    const secondResult = await second;
+
+    expect(firstResult.isError).toBe(true);
+    expect(JSON.parse(firstResult.content[0].text).error.code).toBe("unknown_outcome");
+    expect(secondResult.isError).toBe(true);
+    expect(JSON.parse(secondResult.content[0].text).error.code).toBe("unknown_outcome");
+    expect(putCalls).toBe(1);
+
+    const read = await handleSubscriptionTool("pax8_subscriptions_get", {
+      subscriptionId: SUB_ID,
+    });
+    expect(read.isError).toBeUndefined();
+
+    const third = await handleSubscriptionTool("pax8_subscriptions_update", args);
+    expect(third.isError).toBeUndefined();
+    expect(putCalls).toBe(2);
+  });
+
+  it("returns the Pax8 422 when the caller cancelled while the PUT was in flight", async () => {
+    const controller = new AbortController();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        controller.abort();
+        return jsonResponse({ message: "Invalid Subscription Update" }, 422);
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+
+    await expect(
+      handleSubscriptionTool(
+        "pax8_subscriptions_update",
+        {
+          subscriptionId: SUB_ID,
+          confirm: true,
+          increaseBy: 1,
+          expectedQuantity: 4,
+          expectedCurrentSubscriptionId: SUB_ID,
+        },
+        controller.signal
+      )
+    ).rejects.toThrow(/PUT \/subscriptions\/.*\(422\)/);
+
+    // A definitive rejection does not fence later updates.
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") return jsonResponse(activeSubscription(5));
+      return jsonResponse(activeSubscription(4));
+    });
+    const next = await handleSubscriptionTool("pax8_subscriptions_update", {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    });
+    expect(next.isError).toBeUndefined();
+  });
+
+  it("bounds the dispatched PUT with a timeout that is reported as unknown_outcome", async () => {
+    let putSignal: AbortSignal | null | undefined;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      if (init?.method === "PUT") {
+        putSignal = init.signal;
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+
+    const result = await handleSubscriptionTool("pax8_subscriptions_update", {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    });
+    expect(putSignal).toBeInstanceOf(AbortSignal);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).error.code).toBe("unknown_outcome");
+    await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID });
   });
 });
 

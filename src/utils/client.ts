@@ -127,7 +127,8 @@ export class Pax8Client {
     params?: Record<string, string>,
     body?: unknown,
     apiVersion: Pax8ApiVersion = "v1",
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    timeoutMs?: number
   ): Promise<unknown> {
     if (signal?.aborted) throw abortedRequestError(method, path);
     const token = await this.ensureAuth(signal);
@@ -151,6 +152,7 @@ export class Pax8Client {
     // next queued update read the subscription before that outcome is known.
     // The signal is checked before dispatch and during token refresh only.
     const options: RequestInit = { method, headers };
+    if (timeoutMs !== undefined) options.signal = AbortSignal.timeout(timeoutMs);
     if (body !== undefined) {
       options.body = JSON.stringify(body);
     }
@@ -210,9 +212,10 @@ export class Pax8Client {
     path: string,
     body: unknown,
     apiVersion: Pax8ApiVersion = "v1",
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    timeoutMs?: number
   ): Promise<unknown> {
-    return this.request("PUT", path, undefined, body, apiVersion, signal);
+    return this.request("PUT", path, undefined, body, apiVersion, signal, timeoutMs);
   }
 
   async patch(path: string, body: unknown): Promise<unknown> {
@@ -224,6 +227,12 @@ export class Pax8Client {
   }
 }
 
+/**
+ * True only for a `Pax8ApiError` whose code is `"aborted"`, which the client
+ * throws when the caller signal was aborted before a request was dispatched.
+ * Native `AbortError` or `TimeoutError` exceptions are not matched; the client
+ * wraps those in a `Pax8ApiError` with code `"network"`.
+ */
 export function isAbortError(error: unknown): boolean {
   return error instanceof Pax8ApiError && error.code === "aborted";
 }

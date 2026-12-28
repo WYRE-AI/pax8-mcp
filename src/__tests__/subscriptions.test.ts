@@ -104,7 +104,7 @@ describe("pax8_subscriptions_update", () => {
       quantity: 20,
     });
     expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions/s1");
-    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { quantity: 20 }, "v1", undefined);
+    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { quantity: 20 }, "v1", undefined, 30_000);
   });
 
   it("refuses without calling Pax8 when only subscriptionId is given", async () => {
@@ -132,7 +132,8 @@ describe("pax8_subscriptions_update", () => {
         startDate: "2027-01-01",
       },
       "v1",
-      undefined
+      undefined,
+      30_000
     );
   });
 
@@ -144,7 +145,7 @@ describe("pax8_subscriptions_update", () => {
       confirm: true,
       price: 12,
     });
-    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { price: 12 }, "v1", undefined);
+    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { price: 12 }, "v1", undefined, 30_000);
   });
 });
 
