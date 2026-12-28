@@ -9,6 +9,7 @@ import {
   normalizeProvisioning,
   planOrderCreate,
 } from "../domains/orders.js";
+import { runWithCredentials } from "../utils/client.js";
 
 const SUB_ID = "04814f37-bef0-48b7-b388-c04a1e31f889";
 const COMPANY_ID = "f7fc273a-8d86-45c9-a26f-ffd42416adda";
@@ -32,6 +33,7 @@ function tokenResponse(): Response {
 function activeSubscription(quantity: number, extra: Record<string, unknown> = {}) {
   return {
     id: SUB_ID,
+    currentSubscriptionId: SUB_ID,
     quantity,
     status: "Active",
     startDate: "2020-01-01T00:00:00.000Z",
@@ -125,6 +127,7 @@ describe("planSubscriptionUpdate", () => {
         confirm: true,
         increaseBy: 1,
         expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
       }).ok
     ).toBe(true);
     expect(
@@ -167,6 +170,12 @@ describe("subscriptionUpdateBody", () => {
     };
     if (args.increaseBy !== undefined && args.expectedQuantity === undefined) {
       args.expectedQuantity = 4;
+    }
+    if (
+      args.increaseBy !== undefined &&
+      args.expectedCurrentSubscriptionId === undefined
+    ) {
+      args.expectedCurrentSubscriptionId = SUB_ID;
     }
     const planned = planSubscriptionUpdate(args);
     if (!planned.ok) throw new Error(planned.message);
@@ -301,6 +310,7 @@ describe("pax8_subscriptions_update", () => {
       confirm: true,
       increaseBy: 1,
       expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
     });
 
     expect(result.isError).toBeUndefined();
@@ -340,6 +350,7 @@ describe("pax8_subscriptions_update", () => {
         confirm: true,
         increaseBy: 1,
         expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
       }
     );
 
@@ -381,6 +392,7 @@ describe("pax8_subscriptions_update", () => {
         confirm: true,
         increaseBy: 1,
         expectedQuantity: 2,
+        expectedCurrentSubscriptionId: SUB_ID,
       })
     ).rejects.toThrow(/PUT \/subscriptions\/.*\(422\)/);
   });
@@ -414,6 +426,7 @@ describe("pax8_subscriptions_update", () => {
       confirm: true,
       increaseBy: 1,
       expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
     });
 
     expect(result.isError).toBe(true);
@@ -439,12 +452,14 @@ describe("pax8_subscriptions_update", () => {
         confirm: true,
         increaseBy: 1,
         expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
       }),
       handleSubscriptionTool("pax8_subscriptions_update", {
         subscriptionId: SUB_ID,
         confirm: true,
         increaseBy: 1,
         expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
       }),
     ]);
 
@@ -464,6 +479,7 @@ describe("pax8_subscriptions_update", () => {
         confirm: true,
         increaseBy: 1,
         expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
       },
       controller.signal
     );
@@ -494,6 +510,7 @@ describe("pax8_subscriptions_update", () => {
       confirm: true,
       increaseBy: 1,
       expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
     });
     const controller = new AbortController();
     const queued = handleSubscriptionTool(
@@ -503,6 +520,7 @@ describe("pax8_subscriptions_update", () => {
         confirm: true,
         increaseBy: 1,
         expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
       },
       controller.signal
     );
@@ -535,6 +553,7 @@ describe("pax8_subscriptions_update", () => {
         confirm: true,
         increaseBy: 1,
         expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
       },
       controller.signal
     );
@@ -545,6 +564,121 @@ describe("pax8_subscriptions_update", () => {
     expect(typeof error.message).toBe("string");
     expect(fetchMock.mock.calls.some((c) => c[1]?.method === "GET")).toBe(true);
     expect(fetchMock.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(0);
+  });
+
+  it("refuses a retried increaseBy after the purchase committed and a decrease restored the count", async () => {
+    // Purchase moved the lineage to a new record; a later decrease restored
+    // quantity 4 but created yet another record.
+    fetchMock
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(
+        jsonResponse(activeSubscription(4, { currentSubscriptionId: "rec-after-decrease" }))
+      );
+
+    const result = await handleSubscriptionTool("pax8_subscriptions_update", {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/not the expected/);
+    expect(fetchMock.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(0);
+  });
+
+  it("requires expectedCurrentSubscriptionId when increaseBy is used", () => {
+    const refused = planSubscriptionUpdate({
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.message).toMatch(/expectedCurrentSubscriptionId/);
+  });
+
+  it("does not PUT when the caller cancels while the token is refreshed before the PUT", async () => {
+    const controller = new AbortController();
+    let tokenCalls = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) {
+        tokenCalls += 1;
+        if (tokenCalls === 2) {
+          // The PUT needs a fresh token; the caller cancels during that refresh.
+          controller.abort();
+        }
+        // expires_in 0 makes the cached token expire immediately, so the PUT
+        // has to refresh it.
+        return jsonResponse({
+          access_token: "test-token",
+          expires_in: 0,
+          token_type: "Bearer",
+        });
+      }
+      if (init?.method === "PUT") return jsonResponse(activeSubscription(5));
+      return jsonResponse(activeSubscription(4));
+    });
+
+    const result = await handleSubscriptionTool(
+      "pax8_subscriptions_update",
+      {
+        subscriptionId: SUB_ID,
+        confirm: true,
+        increaseBy: 1,
+        expectedQuantity: 4,
+        expectedCurrentSubscriptionId: SUB_ID,
+      },
+      controller.signal
+    );
+
+    expect(tokenCalls).toBe(2);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).error.code).toBe("aborted");
+    expect(fetchMock.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(0);
+  });
+
+  it("does not let one tenant's stalled update delay another tenant's update", async () => {
+    let releaseStalled: () => void = () => undefined;
+    const stalled = new Promise<void>((resolve) => {
+      releaseStalled = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.client_id === "tenant-a") await stalled;
+        return tokenResponse();
+      }
+      if (init?.method === "PUT") return jsonResponse(activeSubscription(5));
+      return jsonResponse(activeSubscription(4));
+    });
+    const args = {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    };
+
+    const tenantA = runWithCredentials(
+      { clientId: "tenant-a", clientSecret: "a" },
+      () => handleSubscriptionTool("pax8_subscriptions_update", args)
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const tenantB = runWithCredentials(
+      { clientId: "tenant-b", clientSecret: "b" },
+      () => handleSubscriptionTool("pax8_subscriptions_update", args)
+    );
+    const bResult = await Promise.race([
+      tenantB,
+      new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 1000)),
+    ]);
+    releaseStalled();
+    await tenantA;
+
+    expect(bResult).not.toBe("timeout");
+    expect((bResult as { isError?: boolean }).isError).toBeUndefined();
   });
 });
 

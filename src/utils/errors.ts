@@ -13,7 +13,8 @@ export type Pax8ErrorCode =
   | "validation"
   | "upstream"
   | "network"
-  | "config";
+  | "config"
+  | "aborted";
 
 const SECRET_FIELD_RE =
   /((?:access_token|client_secret|client_id|refresh_token|id_token|authorization)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi;

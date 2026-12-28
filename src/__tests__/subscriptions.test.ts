@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { handleSubscriptionTool } from "../domains/subscriptions.js";
 import { getClient } from "../utils/client.js";
 
-vi.mock("../utils/client.js", () => ({ getClient: vi.fn() }));
+vi.mock("../utils/client.js", () => ({ getClient: vi.fn(), getCredentials: vi.fn(() => ({ clientId: "client", clientSecret: "secret" })) }));
 
 const mockGet = vi.fn();
 const mockPut = vi.fn();
@@ -104,7 +104,7 @@ describe("pax8_subscriptions_update", () => {
       quantity: 20,
     });
     expect(mockGet).toHaveBeenCalledExactlyOnceWith("subscriptions/s1");
-    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { quantity: 20 });
+    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { quantity: 20 }, "v1", undefined);
   });
 
   it("refuses without calling Pax8 when only subscriptionId is given", async () => {
@@ -125,10 +125,15 @@ describe("pax8_subscriptions_update", () => {
       billingTerm: "Annual",
       startDate: "2027-01-01",
     });
-    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", {
-      billingTerm: "Annual",
-      startDate: "2027-01-01",
-    });
+    expect(mockPut).toHaveBeenCalledExactlyOnceWith(
+      "subscriptions/s1",
+      {
+        billingTerm: "Annual",
+        startDate: "2027-01-01",
+      },
+      "v1",
+      undefined
+    );
   });
 
   it("still sends a confirmed price change", async () => {
@@ -139,7 +144,7 @@ describe("pax8_subscriptions_update", () => {
       confirm: true,
       price: 12,
     });
-    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { price: 12 });
+    expect(mockPut).toHaveBeenCalledExactlyOnceWith("subscriptions/s1", { price: 12 }, "v1", undefined);
   });
 });
 

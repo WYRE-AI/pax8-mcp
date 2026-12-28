@@ -236,6 +236,7 @@ Buy one more seat of a product the company already subscribes to with `pax8_subs
 - `subscriptionId` — from `pax8_subscriptions_list` / `pax8_subscriptions_get`
 - `increaseBy: 1`
 - `expectedQuantity` — the seat count observed before deciding to buy (required with `increaseBy`)
+- `expectedCurrentSubscriptionId` — the `currentSubscriptionId` observed at the same time (`id` when the subscription was never modified) (required with `increaseBy`)
 - `confirm: true`
 
 That reads the current quantity and sends `PUT /v1/subscriptions/{subscriptionId}` with `quantity` set to current + `increaseBy`. This is the Pax8 call behind a "Purchased" action that should add a Microsoft 365 seat and then retry license assignment. Do not use `pax8_orders_create` for that case. Pax8's create-order line item does not take the existing subscription id as a quantity change; `POST /v1/orders` starts a new purchase.
@@ -246,7 +247,7 @@ That reads the current quantity and sends `PUT /v1/subscriptions/{subscriptionId
 - **External writers are not serialized.** Another replica, the Pax8 portal, or another integration can change the subscription between this server's read and its PUT.
 - **No conditional write at Pax8.** `PUT /v1/subscriptions/{id}` sends an absolute quantity and offers no ETag/`If-Match` precondition and no idempotency key.
 - **Disconnected callers.** If the caller that confirmed a queued update disconnects (the MCP request is cancelled) before the update starts, the update is refused with `{ "error": { "code": "aborted" } }` and nothing is sent to Pax8.
-- **Lost responses.** After a lost response or network timeout, re-read the subscription before retrying. `expectedQuantity` is a count, not an operation id: if an intervening decrease restored the original count, a retried `increaseBy` matches `expectedQuantity` again and can buy another seat.
+- **Lost responses.** After a lost response or network timeout, re-read the subscription before retrying, and retry with the original `expectedCurrentSubscriptionId`. `expectedQuantity` is a count, not an operation id: if an intervening decrease restored the original count, the quantity matches again. Pax8 creates a new subscription record for every change, so `currentSubscriptionId` still differs after that decrease, and the retried `increaseBy` is refused.
 
 Seat decreases are refused unless `allowDecrease: true`, and only when the user explicitly asked to remove seats. Quantity `0` is refused. This tool does not cancel a subscription. A price change is a confirmed write like the other fields and still requires `confirm: true`. Pax8 itself rejects updates to subscriptions that have not started yet; the tool also refuses `Cancelled` and `PendingCancel` records before the PUT.
 

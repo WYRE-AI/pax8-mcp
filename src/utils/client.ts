@@ -55,11 +55,12 @@ export class Pax8Client {
    * Authenticate with the Pax8 token endpoint.
    * Caches the token until expiry. The access token is never logged.
    */
-  async authenticate(): Promise<void> {
+  async authenticate(signal?: AbortSignal): Promise<void> {
     let response: Response;
     try {
       response = await fetch(this.tokenUrl(), {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           client_id: this.config.clientId,
@@ -102,9 +103,9 @@ export class Pax8Client {
   /**
    * Ensure we have a valid access token, refreshing if needed
    */
-  private async ensureAuth(): Promise<string> {
+  private async ensureAuth(signal?: AbortSignal): Promise<string> {
     if (!this.accessToken || Date.now() >= this.tokenExpiry) {
-      await this.authenticate();
+      await this.authenticate(signal);
     }
     return this.accessToken!;
   }
@@ -124,9 +125,13 @@ export class Pax8Client {
     path: string,
     params?: Record<string, string>,
     body?: unknown,
-    apiVersion: Pax8ApiVersion = "v1"
+    apiVersion: Pax8ApiVersion = "v1",
+    signal?: AbortSignal
   ): Promise<unknown> {
-    const token = await this.ensureAuth();
+    if (signal?.aborted) throw abortedRequestError(method, path);
+    const token = await this.ensureAuth(signal);
+    // The caller may have cancelled while the token was being refreshed.
+    if (signal?.aborted) throw abortedRequestError(method, path);
 
     let url = this.endpoint(path, apiVersion);
     if (params && Object.keys(params).length > 0) {
@@ -140,7 +145,7 @@ export class Pax8Client {
       "Content-Type": "application/json",
     };
 
-    const options: RequestInit = { method, headers };
+    const options: RequestInit = { method, headers, signal };
     if (body !== undefined) {
       options.body = JSON.stringify(body);
     }
@@ -199,9 +204,10 @@ export class Pax8Client {
   async put(
     path: string,
     body: unknown,
-    apiVersion: Pax8ApiVersion = "v1"
+    apiVersion: Pax8ApiVersion = "v1",
+    signal?: AbortSignal
   ): Promise<unknown> {
-    return this.request("PUT", path, undefined, body, apiVersion);
+    return this.request("PUT", path, undefined, body, apiVersion, signal);
   }
 
   async patch(path: string, body: unknown): Promise<unknown> {
@@ -211,6 +217,13 @@ export class Pax8Client {
   async delete(path: string): Promise<unknown> {
     return this.request("DELETE", path);
   }
+}
+
+function abortedRequestError(method: string, path: string): Pax8ApiError {
+  return new Pax8ApiError(
+    "aborted",
+    `Pax8 request ${method} /${path} was cancelled by the caller before it was sent.`
+  );
 }
 
 /**

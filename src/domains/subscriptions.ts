@@ -4,7 +4,7 @@
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { buildSubscriptionCard, SUBSCRIPTION_CARD_META } from "../card.builder.js";
-import { getClient } from "../utils/client.js";
+import { getClient, getCredentials } from "../utils/client.js";
 import { assignParam, pageParams } from "../utils/paging.js";
 
 /**
@@ -83,7 +83,7 @@ export const subscriptionTools: Tool[] = [
   {
     name: "pax8_subscriptions_update",
     description:
-      "WRITE tool. Buys more seats on a subscription the company already has, via PUT https://api.pax8.com/v1/subscriptions/{subscriptionId}. This is the path for m365-provisioning-bot \"Purchased\": pass increaseBy=1, confirm=true, and expectedQuantity set to the seat count observed before deciding to buy. The server reads the current quantity and sends quantity = current + increaseBy. Do not use pax8_orders_create to add a seat to an existing subscription. confirm must be boolean true or nothing is sent. A lower quantity is refused unless allowDecrease=true, and only when the user explicitly asked to remove seats. Quantity 0 is refused (this does not cancel). Pax8 does not support this call for subscriptions that have not started yet, or that are Cancelled or PendingCancel. increaseBy requires expectedQuantity; a retry whose freshly read quantity differs from expectedQuantity is refused. expectedQuantity, when given, is checked for every update, including billing-term, start-date, and price changes. At least one of increaseBy, quantity, billingTerm, startDate, or price is required. Price changes are also confirmed writes. Limits: Pax8 PUT sends an absolute quantity and has no ETag/If-Match precondition or idempotency key. Updates to one subscription are serialized only within a single server process; multi-replica deployments must route these writes through a single replica or an external lock, and writers outside this process are not serialized. If a queued update caller disconnects first, it is refused with error code aborted and nothing is sent. After a lost response or network timeout, re-read the subscription before retrying: expectedQuantity is a count, not an operation id, so if an intervening decrease restored the original count, a retry can match and buy another seat.",
+      "WRITE tool. Buys more seats on a subscription the company already has, via PUT https://api.pax8.com/v1/subscriptions/{subscriptionId}. This is the path for m365-provisioning-bot \"Purchased\": pass increaseBy=1, confirm=true, expectedQuantity set to the seat count observed before deciding to buy, and expectedCurrentSubscriptionId set to the currentSubscriptionId observed at the same time. The server reads the current quantity and sends quantity = current + increaseBy. Do not use pax8_orders_create to add a seat to an existing subscription. confirm must be boolean true or nothing is sent. A lower quantity is refused unless allowDecrease=true, and only when the user explicitly asked to remove seats. Quantity 0 is refused (this does not cancel). Pax8 does not support this call for subscriptions that have not started yet, or that are Cancelled or PendingCancel. increaseBy requires expectedQuantity; a retry whose freshly read quantity differs from expectedQuantity is refused. expectedQuantity, when given, is checked for every update, including billing-term, start-date, and price changes. At least one of increaseBy, quantity, billingTerm, startDate, or price is required. Price changes are also confirmed writes. Limits: Pax8 PUT sends an absolute quantity and has no ETag/If-Match precondition or idempotency key. Updates to one subscription are serialized only within a single server process; multi-replica deployments must route these writes through a single replica or an external lock, and writers outside this process are not serialized. If a queued update caller disconnects first, it is refused with error code aborted and nothing is sent. After a lost response or network timeout, re-read the subscription before retrying. A retry of the original request keeps the original expectedCurrentSubscriptionId, which no longer matches once the purchase committed, even if a later decrease restored the original count.",
     inputSchema: {
       type: "object",
       properties: {
@@ -105,6 +105,11 @@ export const subscriptionTools: Tool[] = [
           type: "number",
           description:
             "Whole number of seats expected as the current quantity. Required with increaseBy. The update is refused when the freshly read quantity does not match, for any update shape.",
+        },
+        expectedCurrentSubscriptionId: {
+          type: "string",
+          description:
+            "The currentSubscriptionId observed before deciding to buy (equals id when the subscription was never modified). Required with increaseBy. The update is refused when the current record differs, including after a committed purchase followed by a decrease.",
         },
         quantity: {
           type: "number",
@@ -278,7 +283,8 @@ export async function handleSubscriptionTool(
       // write later. Check before waiting and again once the lock is held.
       if (signal?.aborted) return abortedError();
 
-      return withSubscriptionLock(planned.plan.subscriptionId, async () => {
+      const tenantKey = getCredentials()?.clientId ?? "";
+      return withSubscriptionLock(tenantKey + "\n" + planned.plan.subscriptionId, async () => {
         if (signal?.aborted) return abortedError();
         const current = await client.get(
           `subscriptions/${planned.plan.subscriptionId}`
@@ -289,10 +295,18 @@ export async function handleSubscriptionTool(
         // The caller may have cancelled while the GET was in flight.
         if (signal?.aborted) return abortedError();
 
-        const subscription = await client.put(
-          `subscriptions/${planned.plan.subscriptionId}`,
-          update.body
-        );
+        let subscription: unknown;
+        try {
+          subscription = await client.put(
+            `subscriptions/${planned.plan.subscriptionId}`,
+            update.body,
+            "v1",
+            signal
+          );
+        } catch (error) {
+          if (signal?.aborted) return abortedError();
+          throw error;
+        }
         return {
           content: [
             { type: "text", text: JSON.stringify(subscription, null, 2) },
@@ -425,7 +439,7 @@ const BILLING_TERMS = new Set([
 const subscriptionQueues = new Map<string, Promise<unknown>>();
 
 /**
- * Run `fn` after any earlier call for the same `subscriptionId` has settled,
+ * Run `fn` after any earlier call for the same `lockKey` has settled,
  * so the read, precondition check, and PUT of one update cannot interleave
  * with another update to that subscription. Calls for different
  * subscriptions run independently, and a failed call does not block the
@@ -443,9 +457,15 @@ const subscriptionQueues = new Map<string, Promise<unknown>>();
  *   write from an external writer between this process's GET and PUT can
  *   be overwritten.
  * - After a lost response or network timeout, re-read the subscription
- *   before retrying. `expectedQuantity` is a count, not an operation id:
- *   if an intervening decrease restored the original count, a retried
- *   `increaseBy` matches `expectedQuantity` again and buys another seat.
+ *   before retrying. `increaseBy` also requires
+ *   `expectedCurrentSubscriptionId`, the `currentSubscriptionId` observed
+ *   before deciding to buy. Pax8 creates a new record for each change, so a
+ *   committed purchase followed by a decrease still changes
+ *   `currentSubscriptionId`, and the retry is refused.
+ *
+ * The lock key is the tenant Pax8 client id plus the subscription id, so a
+ * stalled update from one tenant cannot delay another tenant that names the
+ * same subscription id.
  */
 export async function withSubscriptionLock<T>(
   subscriptionId: string,
@@ -525,6 +545,7 @@ export interface SubscriptionUpdatePlan {
   increaseBy?: number;
   absoluteQuantity?: number;
   expectedQuantity?: number;
+  expectedCurrentSubscriptionId?: string;
   allowDecrease: boolean;
   extra: Record<string, unknown>;
 }
@@ -599,6 +620,27 @@ export function planSubscriptionUpdate(
     expectedQuantity = args.expectedQuantity;
   }
 
+  let expectedCurrentSubscriptionId: string | undefined;
+  if (args.expectedCurrentSubscriptionId !== undefined) {
+    if (
+      typeof args.expectedCurrentSubscriptionId !== "string" ||
+      args.expectedCurrentSubscriptionId.trim() === ""
+    ) {
+      return {
+        ok: false,
+        message: "expectedCurrentSubscriptionId must be a non-empty string.",
+      };
+    }
+    expectedCurrentSubscriptionId = args.expectedCurrentSubscriptionId;
+  }
+  if (hasIncrease && expectedCurrentSubscriptionId === undefined) {
+    return {
+      ok: false,
+      message:
+        "increaseBy requires expectedCurrentSubscriptionId: the currentSubscriptionId (or id, when the subscription was never modified) you observed before deciding to buy. It identifies the subscription record, so a retry after a committed purchase is refused even if a later decrease restored the original quantity. Nothing was changed.",
+    };
+  }
+
   const extra: Record<string, unknown> = {};
   if (args.billingTerm !== undefined) {
     if (typeof args.billingTerm !== "string" || !BILLING_TERMS.has(args.billingTerm)) {
@@ -649,6 +691,7 @@ export function planSubscriptionUpdate(
       increaseBy,
       absoluteQuantity,
       expectedQuantity,
+      expectedCurrentSubscriptionId,
       allowDecrease: args.allowDecrease === true,
       extra,
     },
@@ -708,6 +751,23 @@ export function subscriptionUpdateBody(
       return {
         ok: false,
         message: `Current quantity is ${observed}, not the expected ${plan.expectedQuantity}. The seat may already have been bought. Nothing was changed.`,
+      };
+    }
+  }
+
+  if (plan.expectedCurrentSubscriptionId !== undefined) {
+    const version = record.currentSubscriptionId ?? record.id;
+    if (typeof version !== "string" || version === "") {
+      return {
+        ok: false,
+        message:
+          "Cannot check expectedCurrentSubscriptionId because Pax8 returned no subscription record id. Nothing was changed.",
+      };
+    }
+    if (version !== plan.expectedCurrentSubscriptionId) {
+      return {
+        ok: false,
+        message: `The subscription record is now ${version}, not the expected ${plan.expectedCurrentSubscriptionId}. The subscription changed since it was read, and the seat may already have been bought. Nothing was changed.`,
       };
     }
   }
