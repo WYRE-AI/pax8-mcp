@@ -131,7 +131,14 @@ export class Pax8Client {
     timeoutMs?: number
   ): Promise<unknown> {
     if (signal?.aborted) throw abortedRequestError(method, path);
-    const token = await this.ensureAuth(signal);
+    let token: string;
+    try {
+      token = await this.ensureAuth(signal);
+    } catch (error) {
+      // Token refresh happens before fetch(); the API request was not sent.
+      if (error instanceof Pax8ApiError) error.beforeDispatch = true;
+      throw error;
+    }
     // The caller may have cancelled while the token was being refreshed.
     if (signal?.aborted) throw abortedRequestError(method, path);
 

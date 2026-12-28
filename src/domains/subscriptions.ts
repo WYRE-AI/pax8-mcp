@@ -258,10 +258,10 @@ export async function handleSubscriptionTool(
       );
       // A successful read reconciles any earlier update whose outcome was
       // unconfirmed, so later updates to this subscription may proceed.
-      clearUnconfirmedWrite(writeKey(subscriptionId), readEpoch);
+      clearUnconfirmedWrite(currentTenant(), subscriptionId, readEpoch);
       if (subscription && typeof subscription === "object") {
         const lineageId = canonicalSubscriptionId((subscription as Record<string, unknown>).id);
-        if (lineageId !== null) clearUnconfirmedWrite(writeKey(lineageId), readEpoch);
+        if (lineageId !== null) clearUnconfirmedWrite(currentTenant(), lineageId, readEpoch);
       }
 
       // MCP Apps: attach the normalized card payload the ui:// subscription
@@ -299,8 +299,10 @@ export async function handleSubscriptionTool(
       const tenantKey = getCredentials()?.clientId ?? "";
       return withSubscriptionLock(tenantKey + "\n" + planned.plan.subscriptionId, async () => {
         if (signal?.aborted) return abortedError();
-        const key = writeKey(planned.plan.subscriptionId);
-        if (isWriteFenced(key)) return unreconciledError();
+        const tenant = currentTenant();
+        const subscriptionId = planned.plan.subscriptionId;
+        if (overflowedTenants.has(tenant)) return overflowError();
+        if (unconfirmedWrites.get(tenant)?.has(subscriptionId)) return unreconciledError();
         const current = await client.get(
           `subscriptions/${planned.plan.subscriptionId}`
         );
@@ -322,17 +324,19 @@ export async function handleSubscriptionTool(
         } catch (error) {
           // Only a refusal before dispatch means nothing was sent.
           if (isAbortError(error)) return abortedError();
+          // A token-refresh failure happens before the PUT is dispatched.
+          if (error instanceof Pax8ApiError && error.beforeDispatch) throw error;
           const status =
             error instanceof Pax8ApiError ? error.status : undefined;
           // A definitive 4xx from Pax8 means the write was rejected.
           if (status !== undefined && status >= 400 && status < 500) throw error;
           // Transport failure, timeout, 5xx, or an unreadable response: Pax8
           // may have applied the write. Fence later updates until a read.
-          markUnconfirmedWrite(key);
+          markUnconfirmedWrite(tenant, subscriptionId);
           if (signal?.aborted || status === undefined) return unknownOutcomeError();
           throw error;
         }
-        unconfirmedWrites.delete(key);
+        unconfirmedWrites.get(tenant)?.delete(subscriptionId);
         return {
           content: [
             { type: "text", text: JSON.stringify(subscription, null, 2) },
@@ -468,18 +472,23 @@ const subscriptionQueues = new Map<string, Promise<unknown>>();
 const PUT_TIMEOUT_MS = 30_000;
 
 /**
- * Tenant + subscription keys whose last dispatched PUT ended without a
- * confirmed outcome (transport failure, timeout, 5xx). The value is the
- * fence epoch at which the marker was set. Updates for such a key fail
- * closed with `unknown_outcome` until a successful `pax8_subscriptions_get`
- * that started after the marker was set reconciles it. Markers never expire
- * and are never evicted. If the map reaches UNCONFIRMED_MAX entries, new
- * markers cannot be recorded, so `unconfirmedOverflow` blocks every update
- * until the process restarts.
+ * Per tenant (Pax8 client id), the subscription ids whose last dispatched PUT
+ * ended without a confirmed outcome (transport failure, timeout, 5xx). The
+ * value is the fence epoch at which the marker was set. Updates for such a
+ * subscription fail closed with unknown_outcome until a successful
+ * pax8_subscriptions_get that started after the marker was set reconciles
+ * it. Markers never expire and are never evicted. Each tenant has its own
+ * map capped at UNCONFIRMED_MAX_PER_TENANT entries. If a tenant's map is full
+ * and a new marker cannot be recorded, that tenant is added to
+ * overflowedTenants, which blocks only that tenant's updates until the
+ * process restarts. Other tenants are unaffected.
+ *
+ * These markers live only in this process. They guard retries within one
+ * running sidecar; they are not durable across restarts or replicas.
  */
-const unconfirmedWrites = new Map<string, number>();
-const UNCONFIRMED_MAX = 1000;
-let unconfirmedOverflow = false;
+const unconfirmedWrites = new Map<string, Map<string, number>>();
+const UNCONFIRMED_MAX_PER_TENANT = 1000;
+const overflowedTenants = new Set<string>();
 /** Monotonic counter ordering reads and markers within this process. */
 let fenceEpoch = 0;
 
@@ -500,28 +509,34 @@ export function canonicalSubscriptionId(value: unknown): string | null {
     : null;
 }
 
-function writeKey(subscriptionId: string): string {
-  return (getCredentials()?.clientId ?? "") + "\n" + subscriptionId;
+function currentTenant(): string {
+  return getCredentials()?.clientId ?? "";
 }
 
-function markUnconfirmedWrite(key: string): void {
-  if (!unconfirmedWrites.has(key) && unconfirmedWrites.size >= UNCONFIRMED_MAX) {
-    unconfirmedOverflow = true;
+function markUnconfirmedWrite(tenant: string, subscriptionId: string): void {
+  let markers = unconfirmedWrites.get(tenant);
+  if (!markers) {
+    markers = new Map<string, number>();
+    unconfirmedWrites.set(tenant, markers);
+  }
+  if (!markers.has(subscriptionId) && markers.size >= UNCONFIRMED_MAX_PER_TENANT) {
+    overflowedTenants.add(tenant);
     return;
   }
   fenceEpoch += 1;
-  unconfirmedWrites.set(key, fenceEpoch);
+  markers.set(subscriptionId, fenceEpoch);
 }
 
-function clearUnconfirmedWrite(key: string, readEpoch: number): void {
-  const markedEpoch = unconfirmedWrites.get(key);
-  if (markedEpoch !== undefined && readEpoch > markedEpoch) {
-    unconfirmedWrites.delete(key);
+function clearUnconfirmedWrite(
+  tenant: string,
+  subscriptionId: string,
+  readEpoch: number
+): void {
+  const markers = unconfirmedWrites.get(tenant);
+  const markedEpoch = markers?.get(subscriptionId);
+  if (markers && markedEpoch !== undefined && readEpoch > markedEpoch) {
+    markers.delete(subscriptionId);
   }
-}
-
-function isWriteFenced(key: string): boolean {
-  return unconfirmedOverflow || unconfirmedWrites.has(key);
 }
 
 /**
@@ -624,6 +639,27 @@ function unknownOutcomeError(): {
             code: "unknown_outcome",
             message:
               "The caller cancelled this request after the subscription update was sent, and the result could not be read. Pax8 may have applied the update. Re-read the subscription before retrying.",
+          },
+        }),
+      },
+    ],
+    isError: true,
+  };
+}
+
+function overflowError(): {
+  content: { type: "text"; text: string }[];
+  isError: true;
+} {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          error: {
+            code: "unconfirmed_write_tracking_overflow",
+            message:
+              "This tenant has too many subscription updates with an unconfirmed result to track safely, so subscription updates for this tenant are refused. Re-reading a subscription cannot clear this. An operator must restart the MCP server process to reset tracking capacity. Nothing was changed by this call.",
           },
         }),
       },

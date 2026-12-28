@@ -46,6 +46,11 @@ export class Pax8ApiError extends Error {
   readonly code: Pax8ErrorCode;
   readonly status?: number;
   readonly retryAfter?: string;
+  /**
+   * True when the failure happened before the API request was dispatched
+   * (for example, the access token could not be refreshed). Nothing was sent.
+   */
+  beforeDispatch?: boolean;
 
   constructor(
     code: Pax8ErrorCode,

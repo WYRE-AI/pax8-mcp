@@ -952,6 +952,89 @@ describe("pax8_subscriptions_update", () => {
       subscriptionId: SUB_ID.toUpperCase(),
     });
   });
+
+  it("does not fence a subscription when token refresh fails before the PUT is dispatched", async () => {
+    let failSecondToken = false;
+    let tokenCalls = 0;
+    let putCalls = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) {
+        tokenCalls += 1;
+        if (failSecondToken && tokenCalls === 2) throw new TypeError("token endpoint unreachable");
+        // Expire immediately so the PUT must refresh the token.
+        return jsonResponse({ access_token: "test-token", expires_in: 0, token_type: "Bearer" });
+      }
+      if (init?.method === "PUT") {
+        putCalls += 1;
+        return jsonResponse(activeSubscription(5));
+      }
+      return jsonResponse(activeSubscription(4));
+    });
+    const args = {
+      subscriptionId: SUB_ID,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: SUB_ID,
+    };
+
+    failSecondToken = true;
+    await expect(handleSubscriptionTool("pax8_subscriptions_update", args)).rejects.toThrow(
+      /authentication failed/
+    );
+    expect(putCalls).toBe(0);
+    // The pre-PUT GET authenticated; the failure was the refresh before the PUT.
+    expect(tokenCalls).toBe(2);
+
+    failSecondToken = false;
+    const retry = await handleSubscriptionTool("pax8_subscriptions_update", args);
+    expect(retry.isError).toBeUndefined();
+    expect(putCalls).toBe(1);
+  });
+
+  it("scopes tracking overflow to the tenant that overflowed and returns a distinct error", async () => {
+    const failing = new Set<string>();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/token")) return tokenResponse();
+      const id = String(url).split("/subscriptions/")[1] ?? "";
+      if (init?.method === "PUT" && failing.has(id)) throw new TypeError("socket hang up");
+      return jsonResponse(activeSubscription(init?.method === "PUT" ? 5 : 4, { id, currentSubscriptionId: id }));
+    });
+    const argsFor = (id: string) => ({
+      subscriptionId: id,
+      confirm: true,
+      increaseBy: 1,
+      expectedQuantity: 4,
+      expectedCurrentSubscriptionId: id,
+    });
+    const idFor = (n: number) => "aaaaaaaa-0000-4000-8000-" + n.toString(16).padStart(12, "0");
+    const asTenant = <T,>(tenant: string, fn: () => Promise<T>) =>
+      runWithCredentials({ clientId: tenant, clientSecret: "s" }, fn);
+
+    // 1,000 marked subscriptions fill tenant A's capacity; the 1,001st overflows it.
+    for (let n = 0; n <= 1000; n++) {
+      const id = idFor(n);
+      failing.add(id);
+      const result = await asTenant("overflow-a", () =>
+        handleSubscriptionTool("pax8_subscriptions_update", argsFor(id))
+      );
+      expect(JSON.parse(result.content[0].text).error.code).toBe("unknown_outcome");
+    }
+
+    const blockedA = await asTenant("overflow-a", () =>
+      handleSubscriptionTool("pax8_subscriptions_update", argsFor(idFor(5000)))
+    );
+    expect(blockedA.isError).toBe(true);
+    const overflow = JSON.parse(blockedA.content[0].text).error;
+    expect(overflow.code).toBe("unconfirmed_write_tracking_overflow");
+    expect(overflow.message).toMatch(/restart the MCP server process/);
+
+    const okB = await asTenant("overflow-b", () =>
+      handleSubscriptionTool("pax8_subscriptions_update", argsFor(idFor(5000)))
+    );
+    expect(okB.isError).toBeUndefined();
+  });
+
 });
 
 describe("normalizeProvisioning", () => {
