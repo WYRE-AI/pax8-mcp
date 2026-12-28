@@ -48,7 +48,10 @@ beforeAll(async () => {
   process.env.MCP_ALLOW_INSECURE_DEV = '1';
   delete process.env.CONDUIT_S2S_SECRET;
   delete process.env.AUTH_MODE;
-  await import('../index.js');
+  // Vitest skips the CLI entrypoint in src/index.ts, so start the HTTP
+  // transport explicitly, as http-s2s-auth.test.ts does.
+  const { startHttpTransport } = await import('../index.js');
+  await startHttpTransport();
   expect(httpServers).toHaveLength(1); // guards the afterAll cleanup below
   await waitForServerReady();
 });
