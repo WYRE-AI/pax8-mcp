@@ -1066,7 +1066,12 @@ describe("pax8_subscriptions_update", () => {
 
     for (const body of ["empty", "text", "no-id"] as const) {
       getBody = body;
-      await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID }).catch(() => undefined);
+      const read = await handleSubscriptionTool("pax8_subscriptions_get", { subscriptionId: SUB_ID });
+      expect(read.isError).toBeUndefined();
+      const payload = JSON.parse(read.content[0].text);
+      if (body === "empty") expect(payload).toBeNull();
+      else if (body === "text") expect(payload).toBe("<html>oops</html>");
+      else expect(payload).toEqual({ quantity: 4, status: "Active" });
       const blocked = await handleSubscriptionTool("pax8_subscriptions_update", args);
       expect(blocked.isError).toBe(true);
       expect(JSON.parse(blocked.content[0].text).error.code).toBe("unknown_outcome");
